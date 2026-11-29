@@ -9,7 +9,15 @@ import { SAVINGS_PAGE_1, SAVINGS_PAGE_2 } from '../../parsing/__fixtures__/savin
 import type { ReaderStatus } from '../../prices/savingsReader';
 import { ReadSavingsScreen } from '../ReadSavingsScreen';
 
-const idle: ReaderStatus = { state: 'idle', step: '', error: '', pages: [] };
+const idle: ReaderStatus = {
+  mode: 'savings',
+  note: '',
+  receipts: [],
+  state: 'idle',
+  step: '',
+  error: '',
+  pages: [],
+};
 
 const mockReader = {
   available: true,
@@ -37,7 +45,15 @@ jest.mock('../../prices/savingsReader', () => ({
     start: () => {
       mockReader.start();
       if (!mockReader.installed) return false;
-      mockReader.status = { state: 'running', step: 'finding', error: '', pages: [] };
+      mockReader.status = {
+        mode: 'savings',
+        note: '',
+        receipts: [],
+        state: 'running',
+        step: 'finding',
+        error: '',
+        pages: [],
+      };
       return true;
     },
     cancel: () => {
@@ -118,7 +134,7 @@ test('explains a build without the reader', async () => {
 test('asks for the accessibility permission first', async () => {
   mockReader.enabled = false;
   await setup();
-  expect(screen.getByText('Let the app read Warehouse Savings')).toBeTruthy();
+  expect(screen.getByText('Let the app read the Costco app')).toBeTruthy();
   await fireEvent.press(screen.getByRole('button', { name: 'Open settings' }));
   expect(mockReader.openSettings).toHaveBeenCalled();
 });
@@ -136,6 +152,9 @@ test('reads the list, shows the offers and saves the prices', async () => {
   expect(screen.getByText('Opening Warehouse Savings…')).toBeTruthy();
 
   mockReader.status = {
+    mode: 'savings',
+    note: '',
+    receipts: [],
     state: 'done',
     step: 'reading',
     error: '',
@@ -186,6 +205,9 @@ test('can be stopped while reading', async () => {
 
 test('shows what it saw when no offers were found', async () => {
   mockReader.status = {
+    mode: 'savings',
+    note: '',
+    receipts: [],
     state: 'done',
     step: 'reading',
     error: '',
@@ -199,6 +221,9 @@ test('shows what it saw when no offers were found', async () => {
 
 test('shows why a reading failed', async () => {
   mockReader.status = {
+    mode: 'savings',
+    note: '',
+    receipts: [],
     state: 'failed',
     step: 'finding',
     error: "Couldn't find Warehouse Savings in the Costco app.",
@@ -217,7 +242,15 @@ test('starts reading right away when opened from the reminder', async () => {
 
 test('saves without a reminder when notifications are off', async () => {
   mockSchedule.mockResolvedValue(null);
-  mockReader.status = { state: 'done', step: 'reading', error: '', pages: [SAVINGS_PAGE_1] };
+  mockReader.status = {
+    mode: 'savings',
+    note: '',
+    receipts: [],
+    state: 'done',
+    step: 'reading',
+    error: '',
+    pages: [SAVINGS_PAGE_1],
+  };
   jest.useRealTimers();
   await setup();
   await fireEvent.press(screen.getAllByRole('button', { name: /^Save/ })[0]);

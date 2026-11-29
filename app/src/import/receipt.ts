@@ -72,11 +72,12 @@ export function toBatch(
   receipt: ParsedReceipt,
   items: ReceiptItem[],
   today: string,
+  source: ReceiptBatchIn['source'] = 'screenshot',
 ): ReceiptBatchIn | null {
   const id = receipt.receiptId;
   if (!id || id.date > today || items.length === 0) return null;
   return {
-    source: 'screenshot',
+    source,
     receipts: [
       {
         channel: 'warehouse',

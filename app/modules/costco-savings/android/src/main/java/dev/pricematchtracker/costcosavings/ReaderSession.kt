@@ -1,6 +1,8 @@
 package dev.pricematchtracker.costcosavings
 
 internal const val COSTCO_PACKAGE = "com.costco.app.android"
+internal const val MODE_SAVINGS = "savings"
+internal const val MODE_RECEIPTS = "receipts"
 
 /** One piece of text on the Costco app's screen and where it is, in screen pixels. */
 internal data class TextLine(
@@ -35,6 +37,13 @@ internal object ReaderSession {
 
   @Volatile var step = ""
 
+  /** "savings" (Warehouse Savings) or "receipts" (warehouse receipts). */
+  @Volatile var mode = MODE_SAVINGS
+    private set
+
+  /** Something the owner should know about a finished reading, or "". */
+  @Volatile var note = ""
+
   @Volatile var error = ""
     private set
 
@@ -48,9 +57,17 @@ internal object ReaderSession {
 
   private val pages = mutableListOf<List<TextLine>>()
 
+  /** Receipts read so far, each as its pages in scroll order. */
+  private val receipts = mutableListOf<List<List<TextLine>>>()
+  private var receipt: MutableList<List<TextLine>>? = null
+
   @Synchronized
-  fun begin(now: Long) {
+  fun begin(now: Long, mode: String = MODE_SAVINGS) {
+    this.mode = mode
     pages.clear()
+    receipts.clear()
+    receipt = null
+    note = ""
     error = ""
     step = "opening"
     startedAt = now
@@ -76,6 +93,29 @@ internal object ReaderSession {
   fun pageCount(): Int = pages.size
 
   @Synchronized
+  fun startReceipt() {
+    receipt = mutableListOf()
+  }
+
+  @Synchronized
+  fun addReceiptPage(page: List<TextLine>) {
+    if (state == State.RUNNING) receipt?.add(page)
+  }
+
+  @Synchronized
+  fun receiptPageCount(): Int = receipt?.size ?: 0
+
+  @Synchronized
+  fun endReceipt() {
+    val r = receipt ?: return
+    if (r.isNotEmpty()) receipts.add(r.toList())
+    receipt = null
+  }
+
+  @Synchronized
+  fun receiptCount(): Int = receipts.size
+
+  @Synchronized
   fun finish() {
     if (state == State.RUNNING) state = State.DONE
   }
@@ -96,6 +136,9 @@ internal object ReaderSession {
   @Synchronized
   fun reset() {
     pages.clear()
+    receipts.clear()
+    receipt = null
+    note = ""
     error = ""
     step = ""
     state = State.IDLE
@@ -106,19 +149,22 @@ internal object ReaderSession {
   fun snapshot(): Map<String, Any> =
     mapOf(
       "state" to state.js,
+      "mode" to mode,
       "step" to step,
       "error" to error,
-      "pages" to
-        pages.map { page ->
-          page.map { line ->
-            mapOf(
-              "text" to line.text,
-              "left" to line.left,
-              "top" to line.top,
-              "right" to line.right,
-              "bottom" to line.bottom,
-            )
-          }
-        },
+      "note" to note,
+      "pages" to pages.map(::pageOut),
+      "receipts" to receipts.map { it.map(::pageOut) },
     )
+
+  private fun pageOut(page: List<TextLine>): List<Map<String, Any>> =
+    page.map { line ->
+      mapOf(
+        "text" to line.text,
+        "left" to line.left,
+        "top" to line.top,
+        "right" to line.right,
+        "bottom" to line.bottom,
+      )
+    }
 }

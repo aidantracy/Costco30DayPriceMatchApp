@@ -65,7 +65,12 @@ export function PurchasesScreen({ navigation }: Props) {
         ListHeaderComponent={
           <View>
             <Button
+              title="Read receipts from the Costco app"
+              onPress={() => navigation.navigate('ReadReceipts')}
+            />
+            <Button
               title="Import receipt screenshots"
+              variant="secondary"
               onPress={() => navigation.navigate('ImportReceipt')}
             />
             <Button

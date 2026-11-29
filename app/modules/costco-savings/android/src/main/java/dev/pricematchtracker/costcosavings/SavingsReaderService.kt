@@ -10,13 +10,17 @@ import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
+import java.util.Calendar
 
 /**
- * Reads the Costco app's Warehouse Savings list when the owner asks for it
- * ([ReaderSession] is running). It opens Warehouse → Warehouse Savings if it can, then reads
- * the text on screen, scrolls, and repeats until the end of the list, and returns to Price
- * Match Tracker. The service only gets events from the Costco app (see
- * res/xml/costco_savings_service.xml) and does nothing at all between readings.
+ * Reads the Costco app when the owner asks for it ([ReaderSession] is running), then returns
+ * to Price Match Tracker:
+ * - Warehouse Savings: opens Warehouse → Warehouse Savings if it can, then reads the text on
+ *   screen, scrolls, and repeats until the end of the list (ADR 0008).
+ * - Receipts: opens Account → Orders & Purchases → Warehouse, then opens each in-warehouse
+ *   receipt from the last 30 days, reads it to the bottom and closes it (ADR 0010).
+ * The service only gets events from the Costco app (see res/xml/costco_savings_service.xml)
+ * and does nothing at all between readings.
  */
 class SavingsReaderService : AccessibilityService() {
   private val handler = Handler(Looper.getMainLooper())
@@ -28,6 +32,14 @@ class SavingsReaderService : AccessibilityService() {
   private var stalePages = 0
   private val seenItems = mutableSetOf<String>()
   @Volatile private var lastEventAt = 0L
+
+  // Receipts: cards already handled, the open receipt, and progress through the list.
+  private val doneReceipts = mutableSetOf<String>()
+  private val listKeys = mutableSetOf<String>()
+  private val receiptSeen = mutableSetOf<String>()
+  private var receiptOpen = false
+  private var receiptStale = 0
+  private var listStale = 0
 
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
     lastEventAt = System.currentTimeMillis()
@@ -48,6 +60,12 @@ class SavingsReaderService : AccessibilityService() {
     hinted = false
     stalePages = 0
     seenItems.clear()
+    doneReceipts.clear()
+    listKeys.clear()
+    receiptSeen.clear()
+    receiptOpen = false
+    receiptStale = 0
+    listStale = 0
   }
 
   private fun tick() {
@@ -58,9 +76,14 @@ class SavingsReaderService : AccessibilityService() {
     }
     if (!ReaderSession.isActive(now)) {
       // Out of time: keep what was read so the owner can still check and save it.
-      if (ReaderSession.pageCount() > 0) finish()
+      val receipts = ReaderSession.mode == MODE_RECEIPTS
+      ReaderSession.endReceipt()
+      if (ReaderSession.pageCount() > 0 || ReaderSession.receiptCount() > 0) finish()
       else {
-        ReaderSession.fail("Couldn't find Warehouse Savings in the Costco app.")
+        ReaderSession.fail(
+          if (receipts) "Couldn't find your receipts in the Costco app."
+          else "Couldn't find Warehouse Savings in the Costco app."
+        )
         stop()
       }
       return
@@ -74,6 +97,10 @@ class SavingsReaderService : AccessibilityService() {
     }
 
     val lines = collect(root)
+    if (ReaderSession.mode == MODE_RECEIPTS) {
+      receiptsTick(root, lines, now)
+      return
+    }
     if (isSavingsList(lines)) {
       readPage(root, lines)
     } else {
@@ -113,6 +140,173 @@ class SavingsReaderService : AccessibilityService() {
       }
       afterScroll()
     }
+  }
+
+  // ---------- receipts ----------
+
+  private fun receiptsTick(root: AccessibilityNodeInfo, lines: List<TextLine>, now: Long) {
+    when {
+      lines.any { RECEIPT_TITLE.matches(it.text) } -> readReceipt(root, lines, now)
+      lines.any { it.text.equals(VIEW_RECEIPT, ignoreCase = true) } ->
+        readReceiptList(root, lines, now)
+      else -> {
+        ReaderSession.step = "finding"
+        navigateToReceipts(root, lines, now)
+        later(TICK_MS)
+      }
+    }
+  }
+
+  /** Taps Account, then Orders & Purchases, then its Warehouse tab. */
+  private fun navigateToReceipts(root: AccessibilityNodeInfo, lines: List<TextLine>, now: Long) {
+    if (now - lastClickAt < CLICK_GAP_MS) return
+    val onOrders =
+      lines.any { it.text.equals("Orders and Purchases", ignoreCase = true) } ||
+        lines.any { SHOWING.containsMatchIn(it.text) }
+    val target =
+      when {
+        clicks >= MAX_CLICKS -> null
+        // The tab near the top, not the Warehouse button in the bottom bar.
+        onOrders -> topmostClickable(root, "Warehouse")
+        else ->
+          clickable(root, "Orders & Purchases")
+            ?: clickable(root, "Orders and Purchases")
+            ?: clickable(root, "Account")
+      }
+    if (target != null && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+      clicks += 1
+      lastClickAt = now
+    } else if (!hinted) {
+      hinted = true
+      Toast.makeText(this, "Open Account → Orders & Purchases → Warehouse", Toast.LENGTH_LONG)
+        .show()
+    }
+  }
+
+  /**
+   * On the receipt list, newest first: opens the next in-warehouse receipt not read yet, skips
+   * gas station receipts, and stops at the first receipt older than the 30-day window.
+   */
+  private fun readReceiptList(root: AccessibilityNodeInfo, lines: List<TextLine>, now: Long) {
+    ReaderSession.step = "reading"
+    val cutoff = cutoffDate()
+    val dates = lines.filter { DATE_LINE.matches(it.text) }.sortedBy { it.top }
+    var newCards = 0
+    for ((i, date) in dates.withIndex()) {
+      val type =
+        lines
+          .filter { l -> l.bottom <= date.top + 4 && date.top - l.top < CARD_LABEL_GAP }
+          .filter { l -> CARD_TYPES.any { l.text.equals(it, ignoreCase = true) } }
+          .maxByOrNull { it.top }
+          ?.text
+          ?: ""
+      val key = "${date.text}|$type"
+      if (listKeys.add(key)) newCards += 1
+      if (key in doneReceipts) continue
+      if (dayNumber(date.text) < cutoff) {
+        finish()
+        return
+      }
+      if (!type.equals("In-Warehouse", ignoreCase = true)) {
+        doneReceipts.add(key)
+        continue
+      }
+      val nextTop = dates.getOrNull(i + 1)?.top ?: Int.MAX_VALUE
+      // Below the bottom edge: scroll first.
+      val button = viewReceiptButton(root, date.top, nextTop) ?: break
+      doneReceipts.add(key)
+      ReaderSession.startReceipt()
+      receiptOpen = true
+      receiptSeen.clear()
+      receiptStale = 0
+      if (button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+        ReaderSession.progress(now)
+        later(OPEN_RECEIPT_MS)
+        return
+      }
+      ReaderSession.endReceipt()
+      receiptOpen = false
+    }
+    listStale = if (newCards == 0) listStale + 1 else 0
+    val list = largestScrollable(root)
+    if (listStale >= STALE_PAGES_TO_STOP || list == null) {
+      noteMoreReceipts(lines, dates, cutoff)
+      finish()
+      return
+    }
+    if (!swipeUp(list)) {
+      if (!list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+        noteMoreReceipts(lines, dates, cutoff)
+        finish()
+        return
+      }
+      afterScroll()
+    }
+  }
+
+  /** The list shows 10 receipts a page; say so if recent ones may be on the next page. */
+  private fun noteMoreReceipts(lines: List<TextLine>, dates: List<TextLine>, cutoff: Int) {
+    val showing = lines.firstNotNullOfOrNull { SHOWING.find(it.text) } ?: return
+    val shown = showing.groupValues[1].toIntOrNull() ?: return
+    val total = showing.groupValues[2].toIntOrNull() ?: return
+    val last = dates.lastOrNull() ?: return
+    if (shown < total && dayNumber(last.text) >= cutoff) {
+      ReaderSession.note = "Only the first $shown receipts in the Costco app were read."
+    }
+  }
+
+  /** Reads an open receipt page by page inside its window, then closes it at the bottom. */
+  private fun readReceipt(root: AccessibilityNodeInfo, lines: List<TextLine>, now: Long) {
+    ReaderSession.step = "reading"
+    if (!receiptOpen) {
+      // A receipt that was already open when the reading started.
+      ReaderSession.startReceipt()
+      receiptOpen = true
+      receiptSeen.clear()
+      receiptStale = 0
+    }
+    val scroller = receiptScroller(root, lines)
+    val page =
+      if (scroller == null) lines
+      else {
+        val area = Rect()
+        scroller.getBoundsInScreen(area)
+        lines.filter { l ->
+          val middle = (l.top + l.bottom) / 2
+          middle in area.top..area.bottom && l.left >= area.left - 4 && l.right <= area.right + 4
+        }
+      }
+    ReaderSession.addReceiptPage(page)
+    val fresh = page.count { receiptSeen.add(it.text) }
+    receiptStale = if (fresh == 0) receiptStale + 1 else 0
+    val atBottom = lines.any { ITEMS_SOLD.containsMatchIn(it.text) }
+    if (
+      atBottom ||
+        receiptStale >= STALE_PAGES_TO_STOP ||
+        ReaderSession.receiptPageCount() >= MAX_RECEIPT_PAGES ||
+        scroller == null
+    ) {
+      closeReceipt(root, now)
+      return
+    }
+    if (!swipeUp(scroller)) {
+      if (!scroller.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+        closeReceipt(root, now)
+        return
+      }
+      afterScroll()
+    }
+  }
+
+  private fun closeReceipt(root: AccessibilityNodeInfo, now: Long) {
+    ReaderSession.endReceipt()
+    ReaderSession.progress(now)
+    receiptOpen = false
+    val close = clickable(root, "Close")
+    if (close == null || !close.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+      performGlobalAction(GLOBAL_ACTION_BACK)
+    }
+    later(CLOSE_RECEIPT_MS)
   }
 
   /** Reads the next page as soon as the list stops changing, instead of a fixed wait. */
@@ -224,7 +418,114 @@ class SavingsReaderService : AccessibilityService() {
     private const val MIN_SWIPE_HEIGHT = 200
     private const val MAX_NODES = 3_000
 
+    private const val MAX_RECEIPT_PAGES = 30
+    private const val OPEN_RECEIPT_MS = 1_200L
+    private const val CLOSE_RECEIPT_MS = 900L
+    // How far above a receipt's date its "In-Warehouse" / "Gas Station" label can be.
+    private const val CARD_LABEL_GAP = 250
+    // The price adjustment window is 30 days; one more day for time zones.
+    private const val WINDOW_DAYS = 31
+    private const val VIEW_RECEIPT = "View Receipt"
+    private val CARD_TYPES = listOf("In-Warehouse", "Gas Station")
+
     private val ITEM = Regex("""^item\s*#?\s*(\d{3,9})$""", RegexOption.IGNORE_CASE)
+    private val RECEIPT_TITLE = Regex("""^(in-warehouse|gas station) receipt$""", RegexOption.IGNORE_CASE)
+    private val DATE_LINE =
+      Regex("""^(\d{1,2})/(\d{1,2})/(\d{4})\s*-\s*\d{1,2}:\d{2}\s*[ap]m$""", RegexOption.IGNORE_CASE)
+    private val SHOWING = Regex("""showing\s+\d+\s*-\s*(\d+)\s+of\s+(\d+)""", RegexOption.IGNORE_CASE)
+    private val ITEMS_SOLD = Regex("""^items\s*sold\s*:""", RegexOption.IGNORE_CASE)
+
+    /** "11/21/2026 - 04:17pm" as 20261121, for comparing dates. */
+    private fun dayNumber(dateLine: String): Int {
+      val m = DATE_LINE.matchEntire(dateLine) ?: return 0
+      val (month, day, year) = m.destructured
+      return year.toInt() * 10_000 + month.toInt() * 100 + day.toInt()
+    }
+
+    private fun cutoffDate(): Int {
+      val c = Calendar.getInstance()
+      c.add(Calendar.DAY_OF_YEAR, -WINDOW_DAYS)
+      return c.get(Calendar.YEAR) * 10_000 + (c.get(Calendar.MONTH) + 1) * 100 +
+        c.get(Calendar.DAY_OF_MONTH)
+    }
+
+    /** The "View Receipt" button of the card whose date line is at [top]. */
+    private fun viewReceiptButton(
+      root: AccessibilityNodeInfo,
+      top: Int,
+      nextTop: Int,
+    ): AccessibilityNodeInfo? {
+      val bounds = Rect()
+      val node =
+        root
+          .findAccessibilityNodeInfosByText(VIEW_RECEIPT)
+          .filter { it.isVisibleToUser }
+          .filter { n ->
+            n.getBoundsInScreen(bounds)
+            bounds.top > top && bounds.top < nextTop
+          }
+          .minByOrNull { n ->
+            n.getBoundsInScreen(bounds)
+            bounds.top
+          } ?: return null
+      return clickableSelfOrParent(node)
+    }
+
+    /** The receipt's own scrolling area: the smallest tall scrollable, not the list behind. */
+    private fun receiptScroller(
+      root: AccessibilityNodeInfo,
+      lines: List<TextLine>,
+    ): AccessibilityNodeInfo? {
+      val title = lines.firstOrNull { RECEIPT_TITLE.matches(it.text) } ?: return null
+      val x = (title.left + title.right) / 2
+      var best: AccessibilityNodeInfo? = null
+      var bestArea = Int.MAX_VALUE
+      val stack = ArrayDeque<AccessibilityNodeInfo>()
+      stack.addLast(root)
+      var visited = 0
+      val bounds = Rect()
+      while (stack.isNotEmpty() && visited < MAX_NODES) {
+        val node = stack.removeLast()
+        visited += 1
+        for (i in 0 until node.childCount) node.getChild(i)?.let { stack.addLast(it) }
+        if (!node.isScrollable || !node.isVisibleToUser) continue
+        node.getBoundsInScreen(bounds)
+        if (bounds.height() < MIN_SWIPE_HEIGHT || x !in bounds.left..bounds.right) continue
+        val area = bounds.width() * bounds.height()
+        if (area < bestArea) {
+          best = node
+          bestArea = area
+        }
+      }
+      return best
+    }
+
+    /** The tappable element labelled [label] nearest the top of the screen. */
+    private fun topmostClickable(root: AccessibilityNodeInfo, label: String): AccessibilityNodeInfo? {
+      val bounds = Rect()
+      return root
+        .findAccessibilityNodeInfosByText(label)
+        .filter { n ->
+          val text = (n.text ?: n.contentDescription)?.toString()?.trim()
+          n.isVisibleToUser && text.equals(label, ignoreCase = true)
+        }
+        .sortedBy { n ->
+          n.getBoundsInScreen(bounds)
+          bounds.top
+        }
+        .firstNotNullOfOrNull { clickableSelfOrParent(it) }
+    }
+
+    private fun clickableSelfOrParent(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+      var candidate: AccessibilityNodeInfo? = node
+      var depth = 0
+      while (candidate != null && depth <= 2) {
+        if (candidate.isClickable && candidate.isEnabled) return candidate
+        candidate = candidate.parent
+        depth += 1
+      }
+      return null
+    }
     private val VALID = Regex("""valid\s*through""", RegexOption.IGNORE_CASE)
     private val VIEWED_ON = Regex("""viewed\s*on""", RegexOption.IGNORE_CASE)
 

@@ -4,13 +4,21 @@ import type { OcrElement } from '../parsing/types';
 
 export type ReaderState = 'idle' | 'running' | 'done' | 'failed' | 'cancelled';
 
+/** What a reading is for: Warehouse Savings, or recent warehouse receipts. */
+export type ReaderMode = 'savings' | 'receipts';
+
 export interface ReaderStatus {
   state: ReaderState;
+  mode: ReaderMode;
   /** What the reader is doing: opening, waiting, finding, reading. */
   step: string;
   error: string;
-  /** Text on screen at each scroll position, ready for the savings parser. */
+  /** Something to tell the owner about a finished reading, or "". */
+  note: string;
+  /** Warehouse Savings: text on screen at each scroll position, for the savings parser. */
   pages: OcrElement[][];
+  /** Receipts: each receipt's pages in scroll order, for the receipt parser. */
+  receipts: OcrElement[][][];
 }
 
 interface NativeLine {
@@ -21,12 +29,22 @@ interface NativeLine {
   bottom: number;
 }
 
+interface NativeStatus {
+  state: ReaderState;
+  mode?: ReaderMode;
+  step: string;
+  error: string;
+  note?: string;
+  pages: NativeLine[][];
+  receipts?: NativeLine[][][];
+}
+
 interface CostcoSavingsModule {
   isCostcoInstalled(): boolean;
   isServiceEnabled(): boolean;
   openSettings(): void;
-  start(): boolean;
-  status(): { state: ReaderState; step: string; error: string; pages: NativeLine[][] };
+  start(mode: ReaderMode): boolean;
+  status(): NativeStatus;
   cancel(): void;
   clear(): void;
 }
@@ -40,30 +58,35 @@ export function canRead(): boolean {
 }
 
 function mod(): CostcoSavingsModule {
-  if (!native) throw new Error('Reading Warehouse Savings needs the latest app build.');
+  if (!native) throw new Error('Reading the Costco app needs the latest app build.');
   return native;
 }
 
+const page = (lines: NativeLine[]): OcrElement[] =>
+  lines.map(({ text, left, top, right, bottom }) => ({
+    text,
+    frame: { left, top, right, bottom },
+  }));
+
+/** Reads the Costco app through the accessibility service (ADR 0008, ADR 0010). */
 export const savingsReader = {
   isCostcoInstalled: () => mod().isCostcoInstalled(),
   isServiceEnabled: () => mod().isServiceEnabled(),
   openSettings: () => mod().openSettings(),
   /** Opens the Costco app and starts reading. False when the Costco app isn't installed. */
-  start: () => mod().start(),
+  start: (mode: ReaderMode = 'savings') => mod().start(mode),
   cancel: () => mod().cancel(),
   clear: () => mod().clear(),
   status(): ReaderStatus {
     const s = mod().status();
     return {
       state: s.state,
+      mode: s.mode ?? 'savings',
       step: s.step,
       error: s.error,
-      pages: s.pages.map((page) =>
-        page.map(({ text, left, top, right, bottom }) => ({
-          text,
-          frame: { left, top, right, bottom },
-        })),
-      ),
+      note: s.note ?? '',
+      pages: s.pages.map(page),
+      receipts: (s.receipts ?? []).map((r) => r.map(page)),
     };
   },
 };
