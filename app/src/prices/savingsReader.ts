@@ -19,6 +19,8 @@ export interface ReaderStatus {
   pages: OcrElement[][];
   /** Receipts: each receipt's pages in scroll order, for the receipt parser. */
   receipts: OcrElement[][][];
+  /** What the reader did, for diagnosing a reading that went wrong. */
+  log: string[];
 }
 
 interface NativeLine {
@@ -37,6 +39,7 @@ interface NativeStatus {
   note?: string;
   pages: NativeLine[][];
   receipts?: NativeLine[][][];
+  log?: string[];
 }
 
 interface CostcoSavingsModule {
@@ -87,6 +90,7 @@ export const savingsReader = {
       note: s.note ?? '',
       pages: s.pages.map(page),
       receipts: (s.receipts ?? []).map((r) => r.map(page)),
+      log: s.log ?? [],
     };
   },
 };

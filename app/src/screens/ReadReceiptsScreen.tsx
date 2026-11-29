@@ -149,6 +149,7 @@ export function ReadReceiptsScreen({ navigation }: Props) {
       <Review
         read={read}
         seen={status.pages}
+        log={status.log}
         note={status.note}
         busy={busy}
         error={error}
@@ -188,6 +189,7 @@ function Review(props: {
   read: ReadReceipt[];
   /** What the reader saw on the receipt list, shown when no receipts were found. */
   seen: ReaderStatus['pages'];
+  log: string[];
   note: string;
   busy: boolean;
   error: string | null;
@@ -243,14 +245,27 @@ function Review(props: {
         );
       })}
 
+      {props.read.length === 0 && props.log.length > 0 ? (
+        <Card>
+          <Text style={styles.label}>What the app did</Text>
+          {props.log.map((l, n) => (
+            <Text key={`${n}-${l}`} style={styles.unparsed}>
+              {l}
+            </Text>
+          ))}
+        </Card>
+      ) : null}
       {props.read.length === 0 && props.seen.length > 0 ? (
         <Card>
           <Text style={styles.label}>What the app saw (stays on your phone)</Text>
-          {props.seen[0].slice(0, 40).map((l, n) => (
-            <Text key={`${n}-${l.text}`} style={styles.unparsed}>
-              {l.text}
-            </Text>
-          ))}
+          {props.seen
+            .flat()
+            .slice(0, 60)
+            .map((l, n) => (
+              <Text key={`${n}-${l.text}`} style={styles.unparsed}>
+                {l.text}
+              </Text>
+            ))}
         </Card>
       ) : null}
 

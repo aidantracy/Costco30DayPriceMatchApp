@@ -17,6 +17,7 @@ const base: ReaderStatus = {
   note: '',
   pages: [],
   receipts: [],
+  log: [],
 };
 const pages = (rows: string[]) =>
   [rows.slice(0, 12), rows.slice(8)].map((p) => p.map((text) => ({ text })));
@@ -151,8 +152,10 @@ test('shows what it saw when no receipts were found', async () => {
     ...base,
     state: 'done',
     pages: [[{ text: 'Orders and Purchases', frame: { left: 0, top: 0, right: 100, bottom: 20 } }]],
+    log: ['End of the list page'],
   };
   await setup();
   expect(screen.getByText(/No in-warehouse receipts/)).toBeTruthy();
   expect(screen.getByText('Orders and Purchases')).toBeTruthy();
+  expect(screen.getByText('End of the list page')).toBeTruthy();
 });

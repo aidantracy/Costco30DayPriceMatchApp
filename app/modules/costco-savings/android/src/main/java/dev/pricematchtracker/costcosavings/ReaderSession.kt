@@ -26,6 +26,8 @@ internal object ReaderSession {
     CANCELLED("cancelled"),
   }
 
+  private const val MAX_TRACE = 60
+
   /** A reading stops on its own when it finds nothing new for this long... */
   const val IDLE_TIMEOUT_MS = 90 * 1000L
 
@@ -57,6 +59,9 @@ internal object ReaderSession {
 
   private val pages = mutableListOf<List<TextLine>>()
 
+  /** What the reader did, newest last, so a reading that goes wrong can be diagnosed. */
+  private val trace = ArrayDeque<String>()
+
   /** Receipts read so far, each as its pages in scroll order. */
   private val receipts = mutableListOf<List<List<TextLine>>>()
   private var receipt: MutableList<List<TextLine>>? = null
@@ -67,6 +72,7 @@ internal object ReaderSession {
     pages.clear()
     receipts.clear()
     receipt = null
+    trace.clear()
     note = ""
     error = ""
     step = "opening"
@@ -91,6 +97,13 @@ internal object ReaderSession {
 
   @Synchronized
   fun pageCount(): Int = pages.size
+
+  @Synchronized
+  fun log(step: String) {
+    if (trace.lastOrNull() == step) return
+    trace.addLast(step)
+    while (trace.size > MAX_TRACE) trace.removeFirst()
+  }
 
   @Synchronized
   fun startReceipt() {
@@ -142,6 +155,7 @@ internal object ReaderSession {
   @Synchronized
   fun reset() {
     pages.clear()
+    trace.clear()
     receipts.clear()
     receipt = null
     note = ""
@@ -161,6 +175,7 @@ internal object ReaderSession {
       "note" to note,
       "pages" to pages.map(::pageOut),
       "receipts" to receipts.map { it.map(::pageOut) },
+      "log" to trace.toList(),
     )
 
   private fun pageOut(page: List<TextLine>): List<Map<String, Any>> =

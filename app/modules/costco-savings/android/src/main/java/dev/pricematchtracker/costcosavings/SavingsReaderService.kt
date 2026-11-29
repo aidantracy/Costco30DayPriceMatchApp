@@ -41,6 +41,10 @@ class SavingsReaderService : AccessibilityService() {
   private var receiptStale = 0
   private var listStale = 0
   private var listPagesTurned = 0
+  // The receipt being opened: its card, when it was tapped and how many tries so far.
+  private var openingKey = ""
+  private var openingSince = 0L
+  private val openTries = mutableMapOf<String, Int>()
 
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
     lastEventAt = System.currentTimeMillis()
@@ -68,6 +72,9 @@ class SavingsReaderService : AccessibilityService() {
     receiptStale = 0
     listStale = 0
     listPagesTurned = 0
+    openingKey = ""
+    openingSince = 0L
+    openTries.clear()
   }
 
   private fun tick() {
@@ -147,8 +154,25 @@ class SavingsReaderService : AccessibilityService() {
   // ---------- receipts ----------
 
   private fun receiptsTick(root: AccessibilityNodeInfo, lines: List<TextLine>, now: Long) {
+    val windowOpen = lines.any { RECEIPT_TITLE.matches(it.text) }
+    if (openingSince > 0) {
+      if (windowOpen) {
+        ReaderSession.log("Receipt window opened")
+        openingSince = 0
+      } else if (now - openingSince < OPEN_TIMEOUT_MS) {
+        later(TICK_MS)
+        return
+      } else {
+        // The tap didn't open it: try once more with the other kind of tap, then move on.
+        ReaderSession.log("Receipt $openingKey didn't open")
+        ReaderSession.discardReceipt()
+        receiptOpen = false
+        openingSince = 0
+        if ((openTries[openingKey] ?: 0) < MAX_OPEN_TRIES) doneReceipts.remove(openingKey)
+      }
+    }
     when {
-      lines.any { RECEIPT_TITLE.matches(it.text) } -> readReceipt(root, lines, now)
+      windowOpen -> readReceipt(root, lines, now)
       lines.any { it.text.equals(VIEW_RECEIPT, ignoreCase = true) } ->
         readReceiptList(root, lines, now)
       else -> {
@@ -175,11 +199,13 @@ class SavingsReaderService : AccessibilityService() {
             ?: clickable(root, "Orders and Purchases")
             ?: clickable(root, "Account")
       }
-    if (target != null && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+    if (target != null && (tapCenter(target) || target.performAction(AccessibilityNodeInfo.ACTION_CLICK))) {
+      ReaderSession.log("Tapped ${if (onOrders) "the Warehouse tab" else "a menu item"} on the way to receipts")
       clicks += 1
       lastClickAt = now
     } else if (!hinted) {
       hinted = true
+      ReaderSession.log("Couldn't find the way to receipts")
       Toast.makeText(this, "Open Account → Orders & Purchases → Warehouse", Toast.LENGTH_LONG)
         .show()
     }
@@ -214,13 +240,26 @@ class SavingsReaderService : AccessibilityService() {
       }
       val nextTop = cards.getOrNull(i + 1)?.line?.top ?: Int.MAX_VALUE
       // Below the bottom edge: scroll first.
-      val button = viewReceiptButton(root, card.line.top, nextTop) ?: break
+      val button = viewReceiptButton(root, card.line.top, nextTop)
+      if (button == null) {
+        ReaderSession.log("Receipt ${card.date}: View Receipt not on screen yet")
+        break
+      }
       doneReceipts.add(key)
+      val tries = (openTries[key] ?: 0) + 1
+      openTries[key] = tries
       ReaderSession.startReceipt()
       receiptOpen = true
       receiptSeen.clear()
       receiptStale = 0
-      if (button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+      // First a real tap on the screen; if that doesn't open it, the accessibility click.
+      val tapped =
+        if (tries == 1) tapCenter(button) || button.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        else button.performAction(AccessibilityNodeInfo.ACTION_CLICK) || tapCenter(button)
+      ReaderSession.log("Opening receipt ${card.date} (try $tries): ${if (tapped) "tapped" else "tap failed"}")
+      if (tapped) {
+        openingKey = key
+        openingSince = now
         ReaderSession.progress(now)
         later(OPEN_RECEIPT_MS)
         return
@@ -229,6 +268,9 @@ class SavingsReaderService : AccessibilityService() {
       receiptOpen = false
     }
     listStale = if (newCards == 0) listStale + 1 else 0
+    ReaderSession.log(
+      "Receipt list: ${cards.joinToString { "${it.date} ${it.type}" }.ifEmpty { "no dates on screen" }}"
+    )
     val list = largestScrollable(root)
     val scrolled =
       listStale < STALE_PAGES_TO_STOP &&
@@ -237,7 +279,11 @@ class SavingsReaderService : AccessibilityService() {
           (list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD).also {
             if (it) afterScroll()
           }))
-    if (scrolled) return
+    if (scrolled) {
+      ReaderSession.log("Scrolled the list")
+      return
+    }
+    ReaderSession.log(if (list == null) "No scrollable list found" else "End of the list page")
     // End of this page of the list.
     if (nextListPage(root, lines, cards, cutoff)) return
     noteMoreReceipts(lines, cards, cutoff)
@@ -282,7 +328,8 @@ class SavingsReaderService : AccessibilityService() {
         ?: clickableDescribed(root, NEXT_PAGE)
         ?: clickable(root, (shown / RECEIPTS_PER_PAGE + 1).toString())
         ?: return false
-    if (!target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return false
+    if (!tapCenter(target) && !target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return false
+    ReaderSession.log("Opened page ${listPagesTurned + 2} of the list")
     listPagesTurned += 1
     listStale = 0
     later(OPEN_RECEIPT_MS)
@@ -329,6 +376,7 @@ class SavingsReaderService : AccessibilityService() {
       return
     }
     ReaderSession.addReceiptPage(page)
+    if (scroller == null) ReaderSession.log("Receipt window has no scroll area")
     val fresh = page.count { receiptSeen.add(it.text) }
     receiptStale = if (fresh == 0) receiptStale + 1 else 0
     val atBottom = lines.any { ITEMS_SOLD.containsMatchIn(it.text) }
@@ -351,6 +399,7 @@ class SavingsReaderService : AccessibilityService() {
   }
 
   private fun closeReceipt(root: AccessibilityNodeInfo, now: Long) {
+    ReaderSession.log("Read a receipt in ${ReaderSession.receiptPageCount()} pages")
     ReaderSession.endReceipt()
     ReaderSession.progress(now)
     receiptOpen = false
@@ -363,6 +412,21 @@ class SavingsReaderService : AccessibilityService() {
       performGlobalAction(GLOBAL_ACTION_BACK)
     }
     later(CLOSE_RECEIPT_MS)
+  }
+
+  /** A short tap on the middle of [node], like a finger. False if it couldn't be sent. */
+  private fun tapCenter(node: AccessibilityNodeInfo): Boolean {
+    val bounds = Rect()
+    node.getBoundsInScreen(bounds)
+    if (bounds.isEmpty) return false
+    val x = bounds.exactCenterX()
+    val y = bounds.exactCenterY()
+    val point = Path().apply {
+      moveTo(x, y)
+      lineTo(x, y)
+    }
+    val tap = GestureDescription.StrokeDescription(point, 0, TAP_MS)
+    return dispatchGesture(GestureDescription.Builder().addStroke(tap).build(), null, handler)
   }
 
   /** Reads the next page as soon as the list stops changing, instead of a fixed wait. */
@@ -475,6 +539,9 @@ class SavingsReaderService : AccessibilityService() {
     private const val MAX_NODES = 3_000
 
     private const val MAX_RECEIPT_PAGES = 30
+    private const val TAP_MS = 60L
+    private const val OPEN_TIMEOUT_MS = 4_000L
+    private const val MAX_OPEN_TRIES = 2
     private const val OPEN_RECEIPT_MS = 1_200L
     private const val CLOSE_RECEIPT_MS = 900L
     // How far above a receipt's date its "In-Warehouse" / "Gas Station" label can be.
