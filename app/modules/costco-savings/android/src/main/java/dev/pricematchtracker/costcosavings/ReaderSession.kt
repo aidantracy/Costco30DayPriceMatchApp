@@ -115,6 +115,12 @@ internal object ReaderSession {
   @Synchronized
   fun receiptCount(): Int = receipts.size
 
+  /** Drops the receipt being read, such as a gas station receipt. */
+  @Synchronized
+  fun discardReceipt() {
+    receipt = null
+  }
+
   @Synchronized
   fun finish() {
     if (state == State.RUNNING) state = State.DONE

@@ -148,6 +148,7 @@ export function ReadReceiptsScreen({ navigation }: Props) {
     return (
       <Review
         read={read}
+        seen={status.pages}
         note={status.note}
         busy={busy}
         error={error}
@@ -170,9 +171,9 @@ export function ReadReceiptsScreen({ navigation }: Props) {
       <Card>
         <Text style={styles.title}>Read receipts from the Costco app</Text>
         <Text style={styles.body}>
-          Tap Read: the Costco app opens your warehouse receipts from the last 30 days, one by one,
-          and you come back here to check them before they&apos;re saved. Receipts you already saved
-          are skipped, and gas station receipts are left out.
+          Tap Read: the Costco app opens all your warehouse receipts from the last 30 days, one by
+          one, and you come back here to check them before they&apos;re saved. Receipts you already
+          saved are skipped, and gas station receipts are left out (nothing to price-match).
         </Text>
         <Text style={styles.note}>Keep your phone unlocked until it comes back here.</Text>
       </Card>
@@ -185,6 +186,8 @@ export function ReadReceiptsScreen({ navigation }: Props) {
 
 function Review(props: {
   read: ReadReceipt[];
+  /** What the reader saw on the receipt list, shown when no receipts were found. */
+  seen: ReaderStatus['pages'];
   note: string;
   busy: boolean;
   error: string | null;
@@ -240,6 +243,17 @@ function Review(props: {
         );
       })}
 
+      {props.read.length === 0 && props.seen.length > 0 ? (
+        <Card>
+          <Text style={styles.label}>What the app saw (stays on your phone)</Text>
+          {props.seen[0].slice(0, 40).map((l, n) => (
+            <Text key={`${n}-${l.text}`} style={styles.unparsed}>
+              {l.text}
+            </Text>
+          ))}
+        </Card>
+      ) : null}
+
       <ErrorText>{props.error}</ErrorText>
       {ready.length > 0 ? (
         <Button
@@ -277,5 +291,7 @@ const styles = StyleSheet.create({
     marginBottom: space.sm,
   },
   description: { fontSize: 16, fontWeight: '600', color: colors.text },
+  label: { fontSize: 14, fontWeight: '600', color: colors.muted, marginBottom: space.xs },
+  unparsed: { fontSize: 13, color: colors.muted, fontFamily: 'monospace' },
   meta: { fontSize: 13, color: colors.muted, marginTop: 2 },
 });

@@ -145,3 +145,14 @@ test('offers screenshots for receipts that did not read cleanly', async () => {
   await fireEvent.press(screen.getByRole('button', { name: 'Import screenshots instead' }));
   expect(navigation.replace).toHaveBeenCalledWith('ImportReceipt');
 });
+
+test('shows what it saw when no receipts were found', async () => {
+  mockReader.status = {
+    ...base,
+    state: 'done',
+    pages: [[{ text: 'Orders and Purchases', frame: { left: 0, top: 0, right: 100, bottom: 20 } }]],
+  };
+  await setup();
+  expect(screen.getByText(/No in-warehouse receipts/)).toBeTruthy();
+  expect(screen.getByText('Orders and Purchases')).toBeTruthy();
+});
