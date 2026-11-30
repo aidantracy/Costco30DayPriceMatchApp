@@ -35,6 +35,7 @@ class SavingsReaderService : AccessibilityService() {
 
   // Receipts: cards already handled, the open receipt, and progress through the list.
   private val doneReceipts = mutableSetOf<String>()
+  private val cardTypes = mutableMapOf<String, String>()
   private val listKeys = mutableSetOf<String>()
   private val receiptSeen = mutableSetOf<String>()
   private var receiptOpen = false
@@ -66,6 +67,7 @@ class SavingsReaderService : AccessibilityService() {
     stalePages = 0
     seenItems.clear()
     doneReceipts.clear()
+    cardTypes.clear()
     listKeys.clear()
     receiptSeen.clear()
     receiptOpen = false
@@ -227,14 +229,17 @@ class SavingsReaderService : AccessibilityService() {
         .sortedBy { it.line.top }
     var newCards = 0
     for ((i, card) in cards.withIndex()) {
-      val key = "${card.date}|${card.type}"
+      // The date (to the minute) identifies a card; its label may be scrolled off.
+      val key = card.date
+      if (card.type != UNKNOWN) cardTypes[key] = card.type
+      val type = cardTypes[key] ?: card.type
       if (listKeys.add(key)) newCards += 1
       if (key in doneReceipts) continue
       if (dayNumber(card.date) < cutoff) {
         finish()
         return
       }
-      if (card.type == GAS) {
+      if (type == GAS) {
         doneReceipts.add(key)
         continue
       }
@@ -408,7 +413,7 @@ class SavingsReaderService : AccessibilityService() {
 
   private fun closeWindow(root: AccessibilityNodeInfo) {
     val close = clickable(root, "Close")
-    if (close == null || !close.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+    if (close == null || !(tapCenter(close) || close.performAction(AccessibilityNodeInfo.ACTION_CLICK))) {
       performGlobalAction(GLOBAL_ACTION_BACK)
     }
     later(CLOSE_RECEIPT_MS)
@@ -493,7 +498,7 @@ class SavingsReaderService : AccessibilityService() {
     val target =
       if (clicks < MAX_CLICKS) clickable(root, "Warehouse Savings") ?: clickable(root, "Warehouse")
       else null
-    if (target != null && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+    if (target != null && (tapCenter(target) || target.performAction(AccessibilityNodeInfo.ACTION_CLICK))) {
       clicks += 1
       lastClickAt = now
     } else if (!hinted) {
@@ -593,9 +598,7 @@ class SavingsReaderService : AccessibilityService() {
     ): AccessibilityNodeInfo? {
       val bounds = Rect()
       val node =
-        root
-          .findAccessibilityNodeInfosByText(VIEW_RECEIPT)
-          .filter { it.isVisibleToUser }
+        nodesWithText(root, VIEW_RECEIPT)
           .filter { n ->
             n.getBoundsInScreen(bounds)
             // At or below the date (the whole card may be one element), above the next card.
@@ -605,7 +608,8 @@ class SavingsReaderService : AccessibilityService() {
             n.getBoundsInScreen(bounds)
             bounds.top
           } ?: return null
-      return clickableSelfOrParent(node)
+      // Tapped at its position, so the text itself will do if no parent is marked tappable.
+      return clickableSelfOrParent(node) ?: node
     }
 
     /** The receipt's own scrolling area: the smallest tall scrollable, not the list behind. */
@@ -640,17 +644,13 @@ class SavingsReaderService : AccessibilityService() {
     /** The tappable element labelled [label] nearest the top of the screen. */
     private fun topmostClickable(root: AccessibilityNodeInfo, label: String): AccessibilityNodeInfo? {
       val bounds = Rect()
-      return root
-        .findAccessibilityNodeInfosByText(label)
-        .filter { n ->
-          val text = (n.text ?: n.contentDescription)?.toString()?.trim()
-          n.isVisibleToUser && text.equals(label, ignoreCase = true)
-        }
+      return nodesWithText(root, label)
         .sortedBy { n ->
           n.getBoundsInScreen(bounds)
           bounds.top
         }
-        .firstNotNullOfOrNull { clickableSelfOrParent(it) }
+        .firstOrNull()
+        ?.let { clickableSelfOrParent(it) ?: it }
     }
 
     /** A tappable element whose description matches [pattern], such as a "Next page" arrow. */
@@ -733,20 +733,33 @@ class SavingsReaderService : AccessibilityService() {
       return best
     }
 
-    /** A tappable element whose own text is exactly [label], or its tappable parent. */
+    /**
+     * The element labelled exactly [label] (its tappable parent if it has one). Elements are
+     * tapped at their position, so plain text will do.
+     */
     private fun clickable(root: AccessibilityNodeInfo, label: String): AccessibilityNodeInfo? {
-      for (node in root.findAccessibilityNodeInfosByText(label)) {
-        val text = (node.text ?: node.contentDescription)?.toString()?.trim() ?: continue
-        if (!text.equals(label, ignoreCase = true) || !node.isVisibleToUser) continue
-        var candidate: AccessibilityNodeInfo? = node
-        var depth = 0
-        while (candidate != null && depth <= 2) {
-          if (candidate.isClickable && candidate.isEnabled) return candidate
-          candidate = candidate.parent
-          depth += 1
-        }
+      val nodes = nodesWithText(root, label)
+      return nodes.firstNotNullOfOrNull { clickableSelfOrParent(it) } ?: nodes.firstOrNull()
+    }
+
+    /**
+     * Visible elements whose own text or description is exactly [label]. Walks the tree like
+     * [collect]: findAccessibilityNodeInfosByText misses the Costco app's text.
+     */
+    private fun nodesWithText(root: AccessibilityNodeInfo, label: String): List<AccessibilityNodeInfo> {
+      val out = mutableListOf<AccessibilityNodeInfo>()
+      val stack = ArrayDeque<AccessibilityNodeInfo>()
+      stack.addLast(root)
+      var visited = 0
+      while (stack.isNotEmpty() && visited < MAX_NODES) {
+        val node = stack.removeLast()
+        visited += 1
+        for (i in 0 until node.childCount) node.getChild(i)?.let { stack.addLast(it) }
+        if (!node.isVisibleToUser) continue
+        val text = (node.text ?: node.contentDescription)?.toString()?.replace(Regex("\\s+"), " ")?.trim()
+        if (text.equals(label, ignoreCase = true)) out.add(node)
       }
-      return null
+      return out
     }
   }
 }
