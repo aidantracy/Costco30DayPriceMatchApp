@@ -335,12 +335,13 @@ class SavingsReaderService : AccessibilityService() {
     ReaderSession.log(
       "Receipt list: ${cards.joinToString { "${it.date} ${it.type}" }.ifEmpty { "no dates on screen" }}"
     )
-    val list = largestScrollable(root)
+    // Up and down only: the Warehouse/Online tabs scroll sideways, and "forward" switches tab.
+    val list = largestScrollable(root, verticalOnly = true)
     val scrolled =
       listStale < STALE_PAGES_TO_STOP &&
         list != null &&
         (swipeUp(list) ||
-          (list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD).also {
+          (list.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id).also {
             if (it) afterScroll()
           }))
     if (scrolled) {
@@ -442,7 +443,12 @@ class SavingsReaderService : AccessibilityService() {
       return
     }
     ReaderSession.addReceiptPage(page)
-    if (scroller == null) ReaderSession.log("Receipt window has no scroll area")
+    if (ReaderSession.receiptPageCount() == 1) {
+      ReaderSession.log(
+        if (scroller == null) "Receipt window has no scroll area"
+        else "Receipt scroll area ${area.width()}x${area.height()} at ${area.left},${area.top}"
+      )
+    }
     val fresh = page.count { receiptSeen.add(it.text) }
     receiptStale = if (fresh == 0) receiptStale + 1 else 0
     val atBottom = lines.any { ITEMS_SOLD.containsMatchIn(it.text) }
@@ -455,10 +461,11 @@ class SavingsReaderService : AccessibilityService() {
       closeReceipt(root, lines, now)
       return
     }
-    // If a swipe didn't move it, try the list's own scroll action instead.
+    // If a swipe didn't move it, try its own scroll-down action instead. Never "forward":
+    // on a sideways pager that moves right, to another tab.
     val swiped = receiptStale == 0 && swipeUp(scroller)
     if (!swiped) {
-      if (!scroller.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+      if (!scroller.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id)) {
         ReaderSession.log("Receipt window won't scroll")
         closeReceipt(root, lines, now)
         return
@@ -486,28 +493,34 @@ class SavingsReaderService : AccessibilityService() {
   private fun closeWindow(root: AccessibilityNodeInfo, lines: List<TextLine>) {
     if (closingSince == 0L) closingSince = System.currentTimeMillis()
     closeTries += 1
-    val close = clickable(root, "Close")
     val title = lines.firstOrNull { RECEIPT_TITLE.matches(it.text) }
+    // The X on the title row; a "Close" button if there's no X.
+    val close = title?.let { closeX(root, it) } ?: clickable(root, "Close")
+    val bounds = Rect()
+    close?.getBoundsInScreen(bounds)
     // Never Back: in the Costco app it switches to another tab instead of closing the receipt.
-    val done =
+    val (done, how) =
       when {
-        closeTries == 1 && close != null -> tapCenter(close)
-        closeTries == 2 && close != null -> close.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        title != null -> tapCloseX(root, title)
-        else -> false
+        closeTries == 1 && close != null -> tapCenter(close) to "tap at ${bounds.centerX()},${bounds.centerY()}"
+        closeTries == 2 && close != null ->
+          close.performAction(AccessibilityNodeInfo.ACTION_CLICK) to "click"
+        title != null -> tapCloseXGuess(title)
+        else -> false to "no X found"
       }
-    ReaderSession.log("Closing the receipt window (try $closeTries): ${if (done) "tapped" else "failed"}")
+    ReaderSession.log("Closing the receipt window (try $closeTries, $how): ${if (done) "sent" else "failed"}")
     closingSince = System.currentTimeMillis()
     later(CLOSE_RECEIPT_MS)
   }
 
-  /** Taps the X at the right end of the receipt window's title row. */
-  private fun tapCloseX(root: AccessibilityNodeInfo, title: TextLine): Boolean {
-    val window = receiptScroller(root, listOf(title))
-    val area = Rect()
-    window?.getBoundsInScreen(area)
-    val right = if (window != null && !area.isEmpty) area.right else title.right + 300
-    return tapAt(right - CLOSE_X_INSET, (title.top + title.bottom) / 2f)
+  /**
+   * Taps where the X should be when it couldn't be found: the window is centered, so its right
+   * edge is as far from the screen's right edge as the title is from the left.
+   */
+  private fun tapCloseXGuess(title: TextLine): Pair<Boolean, String> {
+    val width = resources.displayMetrics.widthPixels
+    val x = (width - title.left - CLOSE_X_INSET).toFloat().coerceIn(title.right.toFloat(), width - 1f)
+    val y = (title.top + title.bottom) / 2f
+    return tapAt(x, y) to "tap at ${x.toInt()},${y.toInt()} (guess)"
   }
 
   /** A short tap on the middle of [node], like a finger. False if it couldn't be sent. */
@@ -547,8 +560,9 @@ class SavingsReaderService : AccessibilityService() {
     val bounds = Rect()
     list.getBoundsInScreen(bounds)
     if (bounds.height() < MIN_SWIPE_HEIGHT) return false
-    // Right of the product photos, on the offer text.
-    val x = bounds.left + bounds.width() * 0.7f
+    // Right of the product photos, on the offer text; never off the screen.
+    val screen = resources.displayMetrics.widthPixels
+    val x = (bounds.left + bounds.width() * 0.7f).coerceIn(1f, screen - 2f)
     val from = bounds.top + bounds.height() * SWIPE_FROM
     val to = bounds.top + bounds.height() * SWIPE_TO
     val drag = Path().apply {
@@ -634,6 +648,8 @@ class SavingsReaderService : AccessibilityService() {
     private const val MAX_SETTLE_MS = 1_000L
     private const val POLL_MS = 50L
     private const val MIN_SWIPE_HEIGHT = 200
+    // How far above the receipt title its scrolling area may start.
+    private const val TITLE_SLACK = 20
     private const val MAX_NODES = 3_000
 
     private const val MAX_RECEIPT_PAGES = 30
@@ -647,7 +663,9 @@ class SavingsReaderService : AccessibilityService() {
     private const val LOST_BACK_MS = 6_000L
     private const val MAX_CLOSE_TRIES = 3
     // How far in from the window's right edge the X is.
-    private const val CLOSE_X_INSET = 60f
+    private const val CLOSE_X_INSET = 50
+    // How big the X can be, and how far off the title's row its middle can be.
+    private const val CLOSE_X_MAX = 260
     private const val OPEN_RECEIPT_MS = 1_200L
     private const val CLOSE_RECEIPT_MS = 900L
     // How far above a receipt's date its "In-Warehouse" / "Gas Station" label can be.
@@ -713,7 +731,11 @@ class SavingsReaderService : AccessibilityService() {
       return clickableSelfOrParent(node) ?: node
     }
 
-    /** The receipt's own scrolling area: the smallest tall scrollable, not the list behind. */
+    /**
+     * The receipt's own scrolling area: the smallest tall area that scrolls up and down and
+     * starts at the title or below it. Not the list behind it, and not a sideways pager (its
+     * "scroll forward" switches tabs in the Costco app).
+     */
     private fun receiptScroller(
       root: AccessibilityNodeInfo,
       lines: List<TextLine>,
@@ -730,9 +752,10 @@ class SavingsReaderService : AccessibilityService() {
         val node = stack.removeLast()
         visited += 1
         for (i in 0 until node.childCount) node.getChild(i)?.let { stack.addLast(it) }
-        if (!node.isScrollable || !node.isVisibleToUser) continue
+        if (!node.isScrollable || !node.isVisibleToUser || !scrollsVertically(node)) continue
         node.getBoundsInScreen(bounds)
         if (bounds.height() < MIN_SWIPE_HEIGHT || x !in bounds.left..bounds.right) continue
+        if (bounds.top < title.top - TITLE_SLACK) continue
         val area = bounds.width() * bounds.height()
         if (area < bestArea) {
           best = node
@@ -740,6 +763,49 @@ class SavingsReaderService : AccessibilityService() {
         }
       }
       return best
+    }
+
+    private fun hasAction(node: AccessibilityNodeInfo, id: Int) = node.actionList.any { it.id == id }
+
+    /** Scrolls up and down: says so, or scrolls "forward" without offering left or right. */
+    private fun scrollsVertically(node: AccessibilityNodeInfo): Boolean {
+      val up = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id
+      val down = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id
+      val left = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.id
+      val right = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.id
+      if (hasAction(node, up) || hasAction(node, down)) return true
+      if (hasAction(node, left) || hasAction(node, right)) return false
+      return true
+    }
+
+    /**
+     * The X on the receipt window's title row: the rightmost small element to the right of the
+     * title whose middle is on the title's row (tappable if there is one).
+     */
+    private fun closeX(root: AccessibilityNodeInfo, title: TextLine): AccessibilityNodeInfo? {
+      val row = (title.top + title.bottom) / 2
+      val reach = maxOf(title.bottom - title.top, 40)
+      val candidates = mutableListOf<Pair<AccessibilityNodeInfo, Rect>>()
+      val stack = ArrayDeque<AccessibilityNodeInfo>()
+      stack.addLast(root)
+      var visited = 0
+      while (stack.isNotEmpty() && visited < MAX_NODES) {
+        val node = stack.removeLast()
+        visited += 1
+        for (i in 0 until node.childCount) node.getChild(i)?.let { stack.addLast(it) }
+        if (!node.isVisibleToUser) continue
+        val b = Rect()
+        node.getBoundsInScreen(b)
+        if (b.isEmpty || b.left < title.right - 4) continue
+        if (b.width() > CLOSE_X_MAX || b.height() > CLOSE_X_MAX) continue
+        if (kotlin.math.abs(b.centerY() - row) > reach) continue
+        candidates.add(node to b)
+      }
+      return candidates
+        .sortedWith(compareByDescending<Pair<AccessibilityNodeInfo, Rect>> { it.first.isClickable }
+          .thenByDescending { it.second.right })
+        .firstOrNull()
+        ?.first
     }
 
     /** The tappable element labelled [label] nearest the top of the screen. */
@@ -812,7 +878,10 @@ class SavingsReaderService : AccessibilityService() {
       return out
     }
 
-    private fun largestScrollable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+    private fun largestScrollable(
+      root: AccessibilityNodeInfo,
+      verticalOnly: Boolean = false,
+    ): AccessibilityNodeInfo? {
       var best: AccessibilityNodeInfo? = null
       var bestArea = 0
       val stack = ArrayDeque<AccessibilityNodeInfo>()
@@ -824,6 +893,7 @@ class SavingsReaderService : AccessibilityService() {
         visited += 1
         for (i in 0 until node.childCount) node.getChild(i)?.let { stack.addLast(it) }
         if (!node.isScrollable || !node.isVisibleToUser) continue
+        if (verticalOnly && !scrollsVertically(node)) continue
         node.getBoundsInScreen(bounds)
         val area = bounds.width() * bounds.height()
         if (area > bestArea) {
