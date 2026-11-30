@@ -159,3 +159,17 @@ test('shows what it saw when no receipts were found', async () => {
   expect(screen.getByText('Orders and Purchases')).toBeTruthy();
   expect(screen.getByText('End of the list page')).toBeTruthy();
 });
+
+test('shows the items and unrecognized lines of a receipt that did not add up', async () => {
+  mockReader.status = {
+    ...base,
+    state: 'done',
+    receipts: [pages(MISREAD_RECEIPT)],
+    log: ['Read a receipt in 2 pages'],
+  };
+  await setup();
+  expect(screen.getByText('Read a receipt in 2 pages')).toBeTruthy();
+  await fireEvent.press(screen.getByRole('button', { name: 'Show details' }));
+  expect(screen.getByText('Items found')).toBeTruthy();
+  expect(screen.getByText('Lines not recognized')).toBeTruthy();
+});

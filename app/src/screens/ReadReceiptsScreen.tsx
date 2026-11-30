@@ -1,7 +1,7 @@
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, AppState, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { useAuth } from '../auth/AuthContext';
 import { shortDate, todayIso } from '../dates';
@@ -185,6 +185,51 @@ export function ReadReceiptsScreen({ navigation }: Props) {
   );
 }
 
+/** One receipt; one that didn't read cleanly can show the lines that weren't recognized. */
+function ReceiptRow({ read }: { read: ReadReceipt }) {
+  const [open, setOpen] = useState(false);
+  const { receipt, problems } = read;
+  const id = receipt.receiptId;
+  const paid = receipt.items.reduce((s, i) => s + i.pricePaidCents, 0);
+  const units = receipt.items.reduce((s, i) => s + i.quantity, 0);
+  return (
+    <View style={styles.row}>
+      <Text style={styles.description}>
+        {id ? `Warehouse #${Number(id.warehouse)} · ${shortDate(id.date)}` : 'Receipt'}
+      </Text>
+      <Text style={styles.meta}>
+        {units} item{units === 1 ? '' : 's'} · {formatCents(paid)} after instant savings
+      </Text>
+      {problems.length === 0 ? (
+        <Text style={styles.ok}>Everything adds up.</Text>
+      ) : (
+        <>
+          <Text style={styles.problem}>{problems[0]}</Text>
+          <Pressable accessibilityRole="button" onPress={() => setOpen(!open)}>
+            <Text style={styles.link}>{open ? 'Hide details' : 'Show details'}</Text>
+          </Pressable>
+          {open ? (
+            <>
+              <Text style={styles.label}>Items found</Text>
+              {receipt.items.map((i) => (
+                <Text key={i.lineNo} style={styles.unparsed}>
+                  {i.itemNumber} {i.description} {formatCents(i.linePriceCents)}
+                </Text>
+              ))}
+              <Text style={styles.label}>Lines not recognized</Text>
+              {receipt.unparsedRows.slice(0, 20).map((row, k) => (
+                <Text key={`${k}-${row}`} style={styles.unparsed}>
+                  {row}
+                </Text>
+              ))}
+            </>
+          ) : null}
+        </>
+      )}
+    </View>
+  );
+}
+
 function Review(props: {
   read: ReadReceipt[];
   /** What the reader saw on the receipt list, shown when no receipts were found. */
@@ -221,31 +266,14 @@ function Review(props: {
         {props.note ? <Text style={styles.problem}>{props.note}</Text> : null}
       </Card>
 
-      {props.read.map(({ receipt, problems }, n) => {
-        const id = receipt.receiptId;
-        const paid = receipt.items.reduce((s, i) => s + i.pricePaidCents, 0);
-        const units = receipt.items.reduce((s, i) => s + i.quantity, 0);
+      {props.read.map((r, n) => {
+        const id = r.receipt.receiptId;
         return (
-          <View
-            key={id ? `${id.terminal}-${id.transaction}-${id.date}` : `r${n}`}
-            style={styles.row}
-          >
-            <Text style={styles.description}>
-              {id ? `Warehouse #${Number(id.warehouse)} · ${shortDate(id.date)}` : 'Receipt'}
-            </Text>
-            <Text style={styles.meta}>
-              {units} item{units === 1 ? '' : 's'} · {formatCents(paid)} after instant savings
-            </Text>
-            {problems.length === 0 ? (
-              <Text style={styles.ok}>Everything adds up.</Text>
-            ) : (
-              <Text style={styles.problem}>{problems[0]}</Text>
-            )}
-          </View>
+          <ReceiptRow key={id ? `${id.terminal}-${id.transaction}-${id.date}` : `r${n}`} read={r} />
         );
       })}
 
-      {props.read.length === 0 && props.log.length > 0 ? (
+      {notReady > 0 || props.read.length === 0 ? (
         <Card>
           <Text style={styles.label}>What the app did</Text>
           {props.log.map((l, n) => (
@@ -308,5 +336,6 @@ const styles = StyleSheet.create({
   description: { fontSize: 16, fontWeight: '600', color: colors.text },
   label: { fontSize: 14, fontWeight: '600', color: colors.muted, marginBottom: space.xs },
   unparsed: { fontSize: 13, color: colors.muted, fontFamily: 'monospace' },
+  link: { fontSize: 14, color: colors.primary, marginTop: space.sm, fontWeight: '600' },
   meta: { fontSize: 13, color: colors.muted, marginTop: 2 },
 });
