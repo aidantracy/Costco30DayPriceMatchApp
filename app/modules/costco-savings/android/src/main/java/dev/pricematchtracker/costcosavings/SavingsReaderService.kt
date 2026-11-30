@@ -121,13 +121,19 @@ class SavingsReaderService : AccessibilityService() {
 
     if (ReaderSession.mode == MODE_RECEIPTS) {
       // A receipt can open in its own window, which isn't always the active one.
+      // Look elsewhere only when the active window shows neither a receipt nor the list.
+      val lines = collect(root)
+      val activeShows =
+        lines.any { RECEIPT_TITLE.matches(it.text) || it.text.equals(VIEW_RECEIPT, ignoreCase = true) }
       val receiptRoot =
-        windows
-          .mapNotNull { it.root }
-          .filter { it.packageName?.toString() == COSTCO_PACKAGE && it != root }
-          .firstOrNull { w -> collect(w).any { RECEIPT_TITLE.matches(it.text) } }
-      val useRoot = receiptRoot ?: root
-      receiptsTick(useRoot, collect(useRoot), now)
+        if (activeShows) null
+        else
+          windows
+            .mapNotNull { it.root }
+            .filter { it.packageName?.toString() == COSTCO_PACKAGE && it != root }
+            .firstOrNull { w -> collect(w).any { RECEIPT_TITLE.matches(it.text) } }
+      if (receiptRoot != null) receiptsTick(receiptRoot, collect(receiptRoot), now)
+      else receiptsTick(root, lines, now)
       return
     }
     val lines = collect(root)
@@ -427,7 +433,7 @@ class SavingsReaderService : AccessibilityService() {
           val middle = (l.top + l.bottom) / 2
           middle in area.top..area.bottom && l.right > area.left
         }
-    var page = inWindow(lines)
+    var page = inWindow(lines).filter { !WINDOW_CHROME.matches(it.text) }
     // A receipt wider than the window scrolls sideways: read the right side too.
     val sideways = scroller?.let { sidewaysScroller(it) }
     if (sideways != null && sideways.performAction(SCROLL_RIGHT.id)) {
@@ -510,7 +516,13 @@ class SavingsReaderService : AccessibilityService() {
         left
           .firstOrNull { l -> l.text == r.text && kotlin.math.abs(l.top - r.top) <= 2 }
           ?.let { l -> l.left - r.left }
-      } ?: 0
+      }
+    // Only a real sideways move (same rows, moved left) is joined. If the view moved up or
+    // down instead, or not at all, adding it would mix rows from different heights.
+    if (shift == null || shift <= 0) {
+      ReaderSession.log("Sideways scroll didn't move sideways; ignored")
+      return left
+    }
     val moved = right.map { it.copy(left = it.left + shift, right = it.right + shift) }
     val seen = left.map { "${it.text}@${it.top / 4}" }.toMutableSet()
     return left + moved.filter { seen.add("${it.text}@${it.top / 4}") }
@@ -656,6 +668,8 @@ class SavingsReaderService : AccessibilityService() {
     private const val OPEN_TIMEOUT_MS = 8_000L
     private const val MAX_OPEN_TRIES = 2
     private const val SIDEWAYS_SETTLE_MS = 350L
+    private val WINDOW_CHROME =
+      Regex("""^(in-warehouse receipt|gas station receipt|print receipt|close)$""", RegexOption.IGNORE_CASE)
     private val SCROLL_RIGHT = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT
     private val SCROLL_LEFT = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT
     private const val CLOSE_WAIT_MS = 1_500L

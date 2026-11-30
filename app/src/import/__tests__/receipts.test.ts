@@ -45,3 +45,51 @@ describe('toReceiptsBatch', () => {
     ).toBeNull();
   });
 });
+
+/**
+ * The same invented receipt laid out the way the Costco app's receipt window reads: each item
+ * as item number, description and a tall price element ("4.99" over its "Y" flag), with the
+ * window's title and Close button on every page.
+ */
+function appPages(rows: string[]): OcrElement[][] {
+  const H = 34;
+  const el = (text: string, left: number, top: number, height = H): OcrElement => ({
+    text,
+    frame: { left, top, right: left + text.length * 18, bottom: top + height },
+  });
+  const ITEM = /^(E )?(\d{4,9}) (.+?) (\d+\.\d{2}-?)( Y)?$/;
+  const body: OcrElement[] = [];
+  rows.forEach((row, i) => {
+    const top = 200 + i * 70;
+    const m = ITEM.exec(row);
+    if (!m) {
+      body.push(el(row, 80, top));
+      return;
+    }
+    if (m[1]) body.push(el('E', 80, top));
+    body.push(el(m[2], 200, top), el(m[3], 420, top));
+    // The price and its tax flag are one element, two lines tall, like "12.99" over "Y".
+    body.push(el(`${m[4]}${m[5] ?? ''}`, 820, top, m[5] ? 2 * H + 6 : H));
+  });
+  const window = (shift: number) => [
+    el('In-Warehouse Receipt', 80, 120),
+    ...body
+      .filter((e) => e.frame!.top - shift >= 160 && e.frame!.top - shift < 1500)
+      .map((e) => ({
+        ...e,
+        frame: { ...e.frame!, top: e.frame!.top - shift, bottom: e.frame!.bottom - shift },
+      })),
+    el('Close', 400, 1560),
+  ];
+  return [window(0), window(1000)];
+}
+
+describe('receipts read from the Costco app', () => {
+  it('reads tall price elements and ignores the window title and Close button', () => {
+    const [r] = readReceipts([appPages(SIMPLE_RECEIPT)], '2026-10-02');
+    expect(r.problems).toEqual([]);
+    expect(r.receipt.items.map((i) => i.itemNumber)).toEqual(['1111111', '2222222', '4444444']);
+    expect(r.rows).not.toContain('Close');
+    expect(r.rows.join(' ')).not.toContain('In-Warehouse Receipt');
+  });
+});

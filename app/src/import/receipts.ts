@@ -2,7 +2,23 @@ import type { ReceiptBatchIn } from '../api/types';
 import { mergeScreenshots } from '../parsing/merge';
 import { assembleRows } from '../parsing/rows';
 import type { OcrElement, ParsedReceipt } from '../parsing/types';
-import { problems, readScreenshots, recheck, toBatch } from './receipt';
+import { parseWarehouseReceipt } from '../parsing/warehouseReceipt';
+import { problems, recheck, toBatch } from './receipt';
+
+// The receipt window's own title and buttons, which stay on screen while the receipt scrolls.
+const WINDOW_TEXT = /^(in-warehouse receipt|gas station receipt|print receipt|close)$/i;
+
+/** The receipt's rows from the pages read in the Costco app, in order, overlaps joined. */
+export function receiptRows(pages: OcrElement[][]): string[] {
+  return mergeScreenshots(
+    pages.map((page) =>
+      assembleRows(
+        page.filter((e) => !WINDOW_TEXT.test(e.text.trim())),
+        { tallByFirstLine: true },
+      ),
+    ),
+  );
+}
 
 /** One receipt read from the Costco app, with what's wrong with it, if anything. */
 export interface ReadReceipt {
@@ -21,12 +37,13 @@ export function readReceipts(receipts: OcrElement[][][], today: string): ReadRec
   const out: ReadReceipt[] = [];
   const byId = new Map<string, number>();
   for (const pages of receipts) {
-    const receipt = readScreenshots(pages);
+    const rows = receiptRows(pages);
+    const receipt = parseWarehouseReceipt(rows);
     const found = problems(receipt, recheck(receipt, receipt.items));
     const id = receipt.receiptId;
     if (id && id.date > today) found.push('The receipt date is in the future.');
     if (receipt.items.length === 0) found.push('No items were found on this receipt.');
-    const read = { receipt, problems: found, rows: mergeScreenshots(pages.map(assembleRows)) };
+    const read = { receipt, problems: found, rows };
     if (!id) {
       out.push(read);
       continue;
