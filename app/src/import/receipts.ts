@@ -1,4 +1,6 @@
 import type { ReceiptBatchIn } from '../api/types';
+import { mergeScreenshots } from '../parsing/merge';
+import { assembleRows } from '../parsing/rows';
 import type { OcrElement, ParsedReceipt } from '../parsing/types';
 import { problems, readScreenshots, recheck, toBatch } from './receipt';
 
@@ -7,6 +9,8 @@ export interface ReadReceipt {
   receipt: ParsedReceipt;
   /** Plain-language problems; empty when the receipt adds up and can be saved. */
   problems: string[];
+  /** The rows the parser saw, for checking a receipt that didn't read cleanly (phone only). */
+  rows: string[];
 }
 
 /**
@@ -22,7 +26,7 @@ export function readReceipts(receipts: OcrElement[][][], today: string): ReadRec
     const id = receipt.receiptId;
     if (id && id.date > today) found.push('The receipt date is in the future.');
     if (receipt.items.length === 0) found.push('No items were found on this receipt.');
-    const read = { receipt, problems: found };
+    const read = { receipt, problems: found, rows: mergeScreenshots(pages.map(assembleRows)) };
     if (!id) {
       out.push(read);
       continue;

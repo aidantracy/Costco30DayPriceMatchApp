@@ -49,6 +49,10 @@ class SavingsReaderService : AccessibilityService() {
   // A receipt window being closed: when the first try was and how many tries so far.
   private var closingSince = 0L
   private var closeTries = 0
+  // Whether the receipt list has been reached, and since when it's been out of sight.
+  private var listSeen = false
+  private var lostSince = 0L
+  private var lostBack = false
 
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
     lastEventAt = System.currentTimeMillis()
@@ -82,6 +86,9 @@ class SavingsReaderService : AccessibilityService() {
     openTries.clear()
     closingSince = 0L
     closeTries = 0
+    listSeen = false
+    lostSince = 0L
+    lostBack = false
   }
 
   private fun tick() {
@@ -112,11 +119,18 @@ class SavingsReaderService : AccessibilityService() {
       return
     }
 
-    val lines = collect(root)
     if (ReaderSession.mode == MODE_RECEIPTS) {
-      receiptsTick(root, lines, now)
+      // A receipt can open in its own window, which isn't always the active one.
+      val receiptRoot =
+        windows
+          .mapNotNull { it.root }
+          .filter { it.packageName?.toString() == COSTCO_PACKAGE && it != root }
+          .firstOrNull { w -> collect(w).any { RECEIPT_TITLE.matches(it.text) } }
+      val useRoot = receiptRoot ?: root
+      receiptsTick(useRoot, collect(useRoot), now)
       return
     }
+    val lines = collect(root)
     if (isSavingsList(lines)) {
       readPage(root, lines)
     } else {
@@ -195,10 +209,27 @@ class SavingsReaderService : AccessibilityService() {
         return
       }
     }
+    if (windowOpen || lines.any { it.text.equals(VIEW_RECEIPT, ignoreCase = true) }) {
+      lostSince = 0L
+      lostBack = false
+    }
     when {
       windowOpen -> readReceipt(root, lines, now)
-      lines.any { it.text.equals(VIEW_RECEIPT, ignoreCase = true) } ->
+      lines.any { it.text.equals(VIEW_RECEIPT, ignoreCase = true) } -> {
+        listSeen = true
         readReceiptList(root, lines, now)
+      }
+      listSeen -> {
+        // Neither the list nor a receipt: something is loading or a window is in the way.
+        // Don't wander through the menus; wait, then try Back once.
+        if (lostSince == 0L) lostSince = now
+        if (now - lostSince > LOST_BACK_MS && !lostBack) {
+          ReaderSession.log("Lost the receipt list: going back")
+          performGlobalAction(GLOBAL_ACTION_BACK)
+          lostBack = true
+        }
+        later(TICK_MS)
+      }
       else -> {
         ReaderSession.step = "finding"
         navigateToReceipts(root, lines, now)
@@ -398,13 +429,13 @@ class SavingsReaderService : AccessibilityService() {
         }
     var page = inWindow(lines)
     // A receipt wider than the window scrolls sideways: read the right side too.
-    val sideways = scroller?.let { sidewaysScroller(it, area) }
-    if (sideways != null && sideways.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+    val sideways = scroller?.let { sidewaysScroller(it) }
+    if (sideways != null && sideways.performAction(SCROLL_RIGHT.id)) {
       ReaderSession.log("Receipt scrolls sideways: read the right side")
       Thread.sleep(SIDEWAYS_SETTLE_MS)
-      val right = rootInActiveWindow?.let { inWindow(collect(it)) }.orEmpty()
+      val right = inWindow(collect(root))
       page = joinSideways(page, right)
-      sideways.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+      sideways.performAction(SCROLL_LEFT.id)
       Thread.sleep(SIDEWAYS_SETTLE_MS)
     }
     if (lines.any { it.text.equals("Gas Station Receipt", ignoreCase = true) }) {
@@ -622,10 +653,13 @@ class SavingsReaderService : AccessibilityService() {
 
     private const val MAX_RECEIPT_PAGES = 30
     private const val TAP_MS = 60L
-    private const val OPEN_TIMEOUT_MS = 4_000L
+    private const val OPEN_TIMEOUT_MS = 8_000L
     private const val MAX_OPEN_TRIES = 2
     private const val SIDEWAYS_SETTLE_MS = 350L
+    private val SCROLL_RIGHT = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT
+    private val SCROLL_LEFT = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT
     private const val CLOSE_WAIT_MS = 1_500L
+    private const val LOST_BACK_MS = 6_000L
     private const val MAX_CLOSE_TRIES = 3
     // How far in from the window's right edge the X is.
     private const val CLOSE_X_INSET = 60f
@@ -724,21 +758,18 @@ class SavingsReaderService : AccessibilityService() {
     }
 
     /**
-     * A second scrollable inside the receipt window, nearly as wide as it: the part of a wide
-     * receipt that scrolls sideways. Null when there isn't one.
+     * The part of a wide receipt that scrolls sideways: an element inside the receipt window
+     * that offers "scroll right". Null when there isn't one (most receipts).
      */
-    private fun sidewaysScroller(window: AccessibilityNodeInfo, area: Rect): AccessibilityNodeInfo? {
+    private fun sidewaysScroller(window: AccessibilityNodeInfo): AccessibilityNodeInfo? {
       val stack = ArrayDeque<AccessibilityNodeInfo>()
-      for (i in 0 until window.childCount) window.getChild(i)?.let { stack.addLast(it) }
+      stack.addLast(window)
       var visited = 0
-      val bounds = Rect()
       while (stack.isNotEmpty() && visited < MAX_NODES) {
         val node = stack.removeLast()
         visited += 1
         for (i in 0 until node.childCount) node.getChild(i)?.let { stack.addLast(it) }
-        if (!node.isScrollable || !node.isVisibleToUser) continue
-        node.getBoundsInScreen(bounds)
-        if (bounds.width() >= area.width() * 0.6) return node
+        if (node.isVisibleToUser && node.actionList.any { it.id == SCROLL_RIGHT.id }) return node
       }
       return null
     }

@@ -222,6 +222,12 @@ function ReceiptRow({ read }: { read: ReadReceipt }) {
                   {row}
                 </Text>
               ))}
+              <Text style={styles.label}>All lines read ({read.rows.length})</Text>
+              {read.rows.slice(0, 80).map((row, k) => (
+                <Text key={`a${k}-${row}`} style={styles.unparsed}>
+                  {row}
+                </Text>
+              ))}
             </>
           ) : null}
         </>
