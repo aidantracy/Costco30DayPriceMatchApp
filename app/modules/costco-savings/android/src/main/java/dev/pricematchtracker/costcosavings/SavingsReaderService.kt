@@ -227,11 +227,11 @@ class SavingsReaderService : AccessibilityService() {
       }
       listSeen -> {
         // Neither the list nor a receipt: something is loading or a window is in the way.
-        // Don't wander through the menus; wait, then try Back once.
+        // Don't wander through the menus; wait for it to come back.
         if (lostSince == 0L) lostSince = now
         if (now - lostSince > LOST_BACK_MS && !lostBack) {
-          ReaderSession.log("Lost the receipt list: going back")
-          performGlobalAction(GLOBAL_ACTION_BACK)
+          // Not Back: in the Costco app it switches tabs. The idle timeout ends the reading.
+          ReaderSession.log("Lost sight of the receipt list")
           lostBack = true
         }
         later(TICK_MS)
@@ -433,17 +433,7 @@ class SavingsReaderService : AccessibilityService() {
           val middle = (l.top + l.bottom) / 2
           middle in area.top..area.bottom && l.right > area.left
         }
-    var page = inWindow(lines).filter { !WINDOW_CHROME.matches(it.text) }
-    // A receipt wider than the window scrolls sideways: read the right side too.
-    val sideways = scroller?.let { sidewaysScroller(it) }
-    if (sideways != null && sideways.performAction(SCROLL_RIGHT.id)) {
-      ReaderSession.log("Receipt scrolls sideways: read the right side")
-      Thread.sleep(SIDEWAYS_SETTLE_MS)
-      val right = inWindow(collect(root))
-      page = joinSideways(page, right)
-      sideways.performAction(SCROLL_LEFT.id)
-      Thread.sleep(SIDEWAYS_SETTLE_MS)
-    }
+    val page = inWindow(lines).filter { !WINDOW_CHROME.matches(it.text) }
     if (lines.any { it.text.equals("Gas Station Receipt", ignoreCase = true) }) {
       // Opened from a card without a readable label: nothing to price-match here.
       ReaderSession.discardReceipt()
@@ -482,50 +472,33 @@ class SavingsReaderService : AccessibilityService() {
     ReaderSession.endReceipt()
     ReaderSession.progress(now)
     receiptOpen = false
-    closeWindow(root, lines)
+    // Close on a later tick, after the last swipe has fully let go: a tap sent while a
+    // gesture is still holding gets lost.
+    closeTries = 0
+    closingSince = now - CLOSE_WAIT_MS
+    later(CLOSE_DELAY_MS)
   }
 
   /**
-   * Closes the receipt window, a different way on each try: the Close button if it's on
-   * screen, the X next to the title, then Android's Back.
+   * Closes the receipt window, a different way on each try: a tap on the Close button if it's
+   * on screen, its accessibility click, then a tap on the X next to the title.
    */
   private fun closeWindow(root: AccessibilityNodeInfo, lines: List<TextLine>) {
     if (closingSince == 0L) closingSince = System.currentTimeMillis()
     closeTries += 1
     val close = clickable(root, "Close")
     val title = lines.firstOrNull { RECEIPT_TITLE.matches(it.text) }
+    // Never Back: in the Costco app it switches to another tab instead of closing the receipt.
     val done =
       when {
-        closeTries == 1 && close != null -> tapCenter(close) || close.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        closeTries <= 2 && title != null -> tapCloseX(root, title)
-        else -> performGlobalAction(GLOBAL_ACTION_BACK)
+        closeTries == 1 && close != null -> tapCenter(close)
+        closeTries == 2 && close != null -> close.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        title != null -> tapCloseX(root, title)
+        else -> false
       }
     ReaderSession.log("Closing the receipt window (try $closeTries): ${if (done) "tapped" else "failed"}")
     closingSince = System.currentTimeMillis()
     later(CLOSE_RECEIPT_MS)
-  }
-
-  /**
-   * Joins what was on screen before and after scrolling a wide receipt sideways. Text seen in
-   * both views (same words, same row) gives the distance scrolled, so the right side's text is
-   * placed to the right of the left side's, and repeats are dropped.
-   */
-  private fun joinSideways(left: List<TextLine>, right: List<TextLine>): List<TextLine> {
-    val shift =
-      right.firstNotNullOfOrNull { r ->
-        left
-          .firstOrNull { l -> l.text == r.text && kotlin.math.abs(l.top - r.top) <= 2 }
-          ?.let { l -> l.left - r.left }
-      }
-    // Only a real sideways move (same rows, moved left) is joined. If the view moved up or
-    // down instead, or not at all, adding it would mix rows from different heights.
-    if (shift == null || shift <= 0) {
-      ReaderSession.log("Sideways scroll didn't move sideways; ignored")
-      return left
-    }
-    val moved = right.map { it.copy(left = it.left + shift, right = it.right + shift) }
-    val seen = left.map { "${it.text}@${it.top / 4}" }.toMutableSet()
-    return left + moved.filter { seen.add("${it.text}@${it.top / 4}") }
   }
 
   /** Taps the X at the right end of the receipt window's title row. */
@@ -667,12 +640,10 @@ class SavingsReaderService : AccessibilityService() {
     private const val TAP_MS = 60L
     private const val OPEN_TIMEOUT_MS = 8_000L
     private const val MAX_OPEN_TRIES = 2
-    private const val SIDEWAYS_SETTLE_MS = 350L
     private val WINDOW_CHROME =
       Regex("""^(in-warehouse receipt|gas station receipt|print receipt|close)$""", RegexOption.IGNORE_CASE)
-    private val SCROLL_RIGHT = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT
-    private val SCROLL_LEFT = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT
-    private const val CLOSE_WAIT_MS = 1_500L
+    private const val CLOSE_WAIT_MS = 2_500L
+    private const val CLOSE_DELAY_MS = 500L
     private const val LOST_BACK_MS = 6_000L
     private const val MAX_CLOSE_TRIES = 3
     // How far in from the window's right edge the X is.
@@ -769,23 +740,6 @@ class SavingsReaderService : AccessibilityService() {
         }
       }
       return best
-    }
-
-    /**
-     * The part of a wide receipt that scrolls sideways: an element inside the receipt window
-     * that offers "scroll right". Null when there isn't one (most receipts).
-     */
-    private fun sidewaysScroller(window: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-      val stack = ArrayDeque<AccessibilityNodeInfo>()
-      stack.addLast(window)
-      var visited = 0
-      while (stack.isNotEmpty() && visited < MAX_NODES) {
-        val node = stack.removeLast()
-        visited += 1
-        for (i in 0 until node.childCount) node.getChild(i)?.let { stack.addLast(it) }
-        if (node.isVisibleToUser && node.actionList.any { it.id == SCROLL_RIGHT.id }) return node
-      }
-      return null
     }
 
     /** The tappable element labelled [label] nearest the top of the screen. */

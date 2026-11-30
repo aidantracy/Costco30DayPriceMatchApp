@@ -19,7 +19,9 @@ export function assembleRows(
   }
 
   const heights = boxed.map((e) => e.frame!.bottom - e.frame!.top).sort((a, b) => a - b);
-  const medianHeight = heights[Math.floor(heights.length / 2)] || 1;
+  // With tall elements in the mix, the middle height overstates a line; a lower one doesn't.
+  const pick = options.tallByFirstLine ? 0.25 : 0.5;
+  const medianHeight = heights[Math.floor(heights.length * pick)] || 1;
   const tolerance = medianHeight * 0.75;
   // Text read from the Costco app comes as whole elements, so a wrapped description or a
   // price over its tax flag is one tall element. Its row is its first line, not its middle.

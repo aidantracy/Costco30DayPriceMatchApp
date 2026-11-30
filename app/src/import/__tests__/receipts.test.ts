@@ -59,9 +59,11 @@ function appPages(rows: string[]): OcrElement[][] {
   });
   const ITEM = /^(E )?(\d{4,9}) (.+?) (\d+\.\d{2}-?)( Y)?$/;
   const body: OcrElement[] = [];
-  rows.forEach((row, i) => {
-    const top = 200 + i * 70;
+  let top = 130;
+  rows.forEach((row) => {
     const m = ITEM.exec(row);
+    // Item rows are far apart; totals and footer lines sit close together, like SUBTOTAL over TAX.
+    top += m ? 80 : 44;
     if (!m) {
       body.push(el(row, 80, top));
       return;
