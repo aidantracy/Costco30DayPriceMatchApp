@@ -49,6 +49,10 @@ class SavingsReaderService : AccessibilityService() {
   // A receipt window being closed: when the first try was and how many tries so far.
   private var closingSince = 0L
   private var closeTries = 0
+  // Swipes back up to the receipt's title (and its X) before closing.
+  private var scrollBacks = 0
+  // The open receipt's scrolling area, kept for when its title has scrolled out of sight.
+  private var receiptScroll: AccessibilityNodeInfo? = null
   // Whether the receipt list has been reached, and since when it's been out of sight.
   private var listSeen = false
   private var lostSince = 0L
@@ -86,6 +90,8 @@ class SavingsReaderService : AccessibilityService() {
     openTries.clear()
     closingSince = 0L
     closeTries = 0
+    scrollBacks = 0
+    receiptScroll = null
     listSeen = false
     lostSince = 0L
     lostBack = false
@@ -124,14 +130,14 @@ class SavingsReaderService : AccessibilityService() {
       // Look elsewhere only when the active window shows neither a receipt nor the list.
       val lines = collect(root)
       val activeShows =
-        lines.any { RECEIPT_TITLE.matches(it.text) || it.text.equals(VIEW_RECEIPT, ignoreCase = true) }
+        receiptShowing(root, lines) || lines.any { it.text.equals(VIEW_RECEIPT, ignoreCase = true) }
       val receiptRoot =
         if (activeShows) null
         else
           windows
             .mapNotNull { it.root }
             .filter { it.packageName?.toString() == COSTCO_PACKAGE && it != root }
-            .firstOrNull { w -> collect(w).any { RECEIPT_TITLE.matches(it.text) } }
+            .firstOrNull { w -> receiptShowing(w, collect(w)) }
       if (receiptRoot != null) receiptsTick(receiptRoot, collect(receiptRoot), now)
       else receiptsTick(root, lines, now)
       return
@@ -181,7 +187,8 @@ class SavingsReaderService : AccessibilityService() {
   // ---------- receipts ----------
 
   private fun receiptsTick(root: AccessibilityNodeInfo, lines: List<TextLine>, now: Long) {
-    val windowOpen = lines.any { RECEIPT_TITLE.matches(it.text) }
+    // The title scrolls away with the receipt, so its bottom lines count too.
+    val windowOpen = receiptShowing(root, lines)
     if (openingSince > 0) {
       if (windowOpen) {
         ReaderSession.log("Receipt window opened")
@@ -202,6 +209,8 @@ class SavingsReaderService : AccessibilityService() {
       if (!windowOpen) {
         closingSince = 0
         closeTries = 0
+        scrollBacks = 0
+        receiptScroll = null
       } else if (now - closingSince < CLOSE_WAIT_MS) {
         later(TICK_MS)
         return
@@ -416,13 +425,15 @@ class SavingsReaderService : AccessibilityService() {
   private fun readReceipt(root: AccessibilityNodeInfo, lines: List<TextLine>, now: Long) {
     ReaderSession.step = "reading"
     if (!receiptOpen) {
+      receiptScroll = null
       // A receipt that was already open when the reading started.
       ReaderSession.startReceipt()
       receiptOpen = true
       receiptSeen.clear()
       receiptStale = 0
     }
-    val scroller = receiptScroller(root, lines)
+    val scroller = receiptScroller(root, lines) ?: receiptScroll?.takeIf { it.refresh() }
+    if (scroller != null) receiptScroll = scroller
     val area = Rect()
     scroller?.getBoundsInScreen(area)
     // Inside the window, top to bottom; anything to the right is kept, since wide receipt
@@ -492,8 +503,23 @@ class SavingsReaderService : AccessibilityService() {
    */
   private fun closeWindow(root: AccessibilityNodeInfo, lines: List<TextLine>) {
     if (closingSince == 0L) closingSince = System.currentTimeMillis()
-    closeTries += 1
     val title = lines.firstOrNull { RECEIPT_TITLE.matches(it.text) }
+    if (title == null && scrollBacks < MAX_SCROLL_BACKS) {
+      // At the bottom of the receipt the title and its X are scrolled away: go back up first.
+      scrollBacks += 1
+      if (scrollBacks == 1) ReaderSession.log("Scrolling back up to the receipt's X")
+      val scroller = receiptScroll?.takeIf { it.refresh() } ?: largestScrollable(root, verticalOnly = true)
+      // Ready to close as soon as the swipe has settled.
+      closingSince = System.currentTimeMillis() - CLOSE_WAIT_MS
+      if (scroller != null && swipe(scroller, up = false)) return
+      if (scroller?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id) == true) {
+        afterScroll()
+        return
+      }
+      ReaderSession.log("Couldn't scroll back up to the X")
+      scrollBacks = MAX_SCROLL_BACKS
+    }
+    closeTries += 1
     // The X on the title row; a "Close" button if there's no X.
     val close = title?.let { closeX(root, it) } ?: clickable(root, "Close")
     val bounds = Rect()
@@ -556,15 +582,18 @@ class SavingsReaderService : AccessibilityService() {
    * Drags the list up by most of its height, then holds still so it doesn't fling. Schedules the
    * next tick when the gesture ends. False if the gesture couldn't be sent.
    */
-  private fun swipeUp(list: AccessibilityNodeInfo): Boolean {
+  private fun swipeUp(list: AccessibilityNodeInfo): Boolean = swipe(list, up = true)
+
+  /** Like [swipeUp]; with [up] false it drags down, back toward the top. */
+  private fun swipe(list: AccessibilityNodeInfo, up: Boolean): Boolean {
     val bounds = Rect()
     list.getBoundsInScreen(bounds)
     if (bounds.height() < MIN_SWIPE_HEIGHT) return false
     // Right of the product photos, on the offer text; never off the screen.
     val screen = resources.displayMetrics.widthPixels
     val x = (bounds.left + bounds.width() * 0.7f).coerceIn(1f, screen - 2f)
-    val from = bounds.top + bounds.height() * SWIPE_FROM
-    val to = bounds.top + bounds.height() * SWIPE_TO
+    val from = bounds.top + bounds.height() * (if (up) SWIPE_FROM else SWIPE_TO)
+    val to = bounds.top + bounds.height() * (if (up) SWIPE_TO else SWIPE_FROM)
     val drag = Path().apply {
       moveTo(x, from)
       lineTo(x, to)
@@ -648,8 +677,7 @@ class SavingsReaderService : AccessibilityService() {
     private const val MAX_SETTLE_MS = 1_000L
     private const val POLL_MS = 50L
     private const val MIN_SWIPE_HEIGHT = 200
-    // How far above the receipt title its scrolling area may start.
-    private const val TITLE_SLACK = 20
+    private const val MAX_SCROLL_BACKS = 15
     private const val MAX_NODES = 3_000
 
     private const val MAX_RECEIPT_PAGES = 30
@@ -693,6 +721,12 @@ class SavingsReaderService : AccessibilityService() {
       )
     private val SHOWING =
       Regex("""showing\s+\d+\s*[-\u2013\u2014]\s*(\d+)\s+of\s+(\d+)""", RegexOption.IGNORE_CASE)
+    // Lines only a receipt has (not the receipt list).
+    private val RECEIPT_MARKER =
+      Regex(
+        """^(items\s*sold\s*:|whse\s*:|total number of items sold|instant savings|approved\s*-\s*purchase|please come again)""",
+        RegexOption.IGNORE_CASE,
+      )
     private val ITEMS_SOLD = Regex("""^items\s*sold\s*:""", RegexOption.IGNORE_CASE)
 
     /** "11/21/2026 - 04:17pm" as 20261121, for comparing dates. */
@@ -732,9 +766,8 @@ class SavingsReaderService : AccessibilityService() {
     }
 
     /**
-     * The receipt's own scrolling area: the smallest tall area that scrolls up and down and
-     * starts at the title or below it. Not the list behind it, and not a sideways pager (its
-     * "scroll forward" switches tabs in the Costco app).
+     * The receipt's scrolling area: the smallest tall area under the title that scrolls up and
+     * down. Not a sideways pager (its "scroll forward" switches tabs in the Costco app).
      */
     private fun receiptScroller(
       root: AccessibilityNodeInfo,
@@ -755,7 +788,6 @@ class SavingsReaderService : AccessibilityService() {
         if (!node.isScrollable || !node.isVisibleToUser || !scrollsVertically(node)) continue
         node.getBoundsInScreen(bounds)
         if (bounds.height() < MIN_SWIPE_HEIGHT || x !in bounds.left..bounds.right) continue
-        if (bounds.top < title.top - TITLE_SLACK) continue
         val area = bounds.width() * bounds.height()
         if (area < bestArea) {
           best = node
@@ -763,6 +795,28 @@ class SavingsReaderService : AccessibilityService() {
         }
       }
       return best
+    }
+
+    /**
+     * A receipt is open: its title is on screen, one of its bottom lines is, or the title is
+     * still in the window but scrolled out of sight.
+     */
+    private fun receiptShowing(root: AccessibilityNodeInfo, lines: List<TextLine>): Boolean =
+      lines.any { RECEIPT_TITLE.matches(it.text) || RECEIPT_MARKER.containsMatchIn(it.text) } ||
+        hasTitleAnywhere(root)
+
+    private fun hasTitleAnywhere(root: AccessibilityNodeInfo): Boolean {
+      val stack = ArrayDeque<AccessibilityNodeInfo>()
+      stack.addLast(root)
+      var visited = 0
+      while (stack.isNotEmpty() && visited < MAX_NODES) {
+        val node = stack.removeLast()
+        visited += 1
+        for (i in 0 until node.childCount) node.getChild(i)?.let { stack.addLast(it) }
+        val text = node.text?.toString()?.replace(Regex("\\s+"), " ")?.trim() ?: continue
+        if (RECEIPT_TITLE.matches(text)) return true
+      }
+      return false
     }
 
     private fun hasAction(node: AccessibilityNodeInfo, id: Int) = node.actionList.any { it.id == id }
