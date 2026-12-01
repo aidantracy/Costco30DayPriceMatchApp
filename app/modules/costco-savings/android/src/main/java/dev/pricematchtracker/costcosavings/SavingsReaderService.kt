@@ -41,6 +41,7 @@ class SavingsReaderService : AccessibilityService() {
   private var receiptOpen = false
   private var receiptStale = 0
   private var receiptLines = 0
+  private var otherWindowLogged = false
   private var listStale = 0
   private var listPagesTurned = 0
   // The receipt being opened: its card, when it was tapped and how many tries so far.
@@ -86,6 +87,7 @@ class SavingsReaderService : AccessibilityService() {
     receiptOpen = false
     receiptStale = 0
     listStale = 0
+    otherWindowLogged = false
     listPagesTurned = 0
     openingKey = ""
     openingSince = 0L
@@ -149,19 +151,27 @@ class SavingsReaderService : AccessibilityService() {
     }
 
     if (ReaderSession.mode == MODE_RECEIPTS) {
-      // A receipt can open in its own window, which isn't always the active one.
-      // Look elsewhere only when the active window shows neither a receipt nor the list.
+      // A receipt can open in its own window, which isn't always the active one, and the list
+      // behind it can still be the active window (it shows "View Receipt"), so look at every
+      // Costco window: one showing a receipt's title wins, then one showing its bottom lines.
       val lines = collect(root)
-      val activeShows =
-        receiptShowing(root, lines, hiddenTitle = false) ||
-          lines.any { it.text.equals(VIEW_RECEIPT, ignoreCase = true) }
+      val others =
+        windows
+          .mapNotNull { it.root }
+          .filter { it.packageName?.toString() == COSTCO_PACKAGE && it != root }
+          .map { it to collect(it) }
+      val hasTitle = { l: List<TextLine> -> l.any { RECEIPT_TITLE.matches(it.text) } }
       val receiptRoot =
-        if (activeShows) null
+        if (hasTitle(lines)) null
         else
-          windows
-            .mapNotNull { it.root }
-            .filter { it.packageName?.toString() == COSTCO_PACKAGE && it != root }
-            .firstOrNull { w -> receiptShowing(w, collect(w), hiddenTitle = false) }
+          (others.firstOrNull { hasTitle(it.second) }
+            ?: others.firstOrNull { receiptShowing(it.first, it.second, hiddenTitle = false) }
+            ?.takeIf { !receiptShowing(root, lines, hiddenTitle = false) })
+            ?.first
+      if (receiptRoot != null && !otherWindowLogged) {
+        otherWindowLogged = true
+        ReaderSession.log("Reading a receipt from another window")
+      }
       if (receiptRoot != null) receiptsTick(receiptRoot, collect(receiptRoot), now)
       else receiptsTick(root, lines, now)
       return
