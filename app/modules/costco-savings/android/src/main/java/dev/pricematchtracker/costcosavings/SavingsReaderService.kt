@@ -151,14 +151,15 @@ class SavingsReaderService : AccessibilityService() {
       // Look elsewhere only when the active window shows neither a receipt nor the list.
       val lines = collect(root)
       val activeShows =
-        receiptShowing(root, lines) || lines.any { it.text.equals(VIEW_RECEIPT, ignoreCase = true) }
+        receiptShowing(root, lines, hiddenTitle = false) ||
+          lines.any { it.text.equals(VIEW_RECEIPT, ignoreCase = true) }
       val receiptRoot =
         if (activeShows) null
         else
           windows
             .mapNotNull { it.root }
             .filter { it.packageName?.toString() == COSTCO_PACKAGE && it != root }
-            .firstOrNull { w -> receiptShowing(w, collect(w)) }
+            .firstOrNull { w -> receiptShowing(w, collect(w), hiddenTitle = false) }
       if (receiptRoot != null) receiptsTick(receiptRoot, collect(receiptRoot), now)
       else receiptsTick(root, lines, now)
       return
@@ -209,9 +210,13 @@ class SavingsReaderService : AccessibilityService() {
 
   private fun receiptsTick(root: AccessibilityNodeInfo, lines: List<TextLine>, now: Long) {
     // The title scrolls away with the receipt, so its bottom lines count too.
-    val windowOpen = receiptShowing(root, lines)
+    // A closed receipt's title can stay in the window, out of sight: it only counts while a
+    // receipt is being read or scrolled back to its X, never once a close has been sent and
+    // never as a sign that a new one opened.
+    val hiddenTitle = openingSince == 0L && (receiptOpen || (closingSince > 0 && closeTries == 0))
+    val windowOpen = receiptShowing(root, lines, hiddenTitle)
     if (openingSince > 0) {
-      if (windowOpen) {
+      if (lines.any { RECEIPT_TITLE.matches(it.text) }) {
         ReaderSession.log("Receipt window opened")
         openingSince = 0
       } else if (now - openingSince < OPEN_TIMEOUT_MS) {
@@ -519,8 +524,8 @@ class SavingsReaderService : AccessibilityService() {
   }
 
   /**
-   * Closes the receipt window, a different way on each try: a tap on the Close button if it's
-   * on screen, its accessibility click, then a tap on the X next to the title.
+   * Closes the receipt window, a different way on each try: the X's accessibility click, a tap
+   * on it, then a tap where the X should be. Scrolls back up to the X first if it's out of sight.
    */
   private fun closeWindow(root: AccessibilityNodeInfo, lines: List<TextLine>) {
     if (closingSince == 0L) closingSince = System.currentTimeMillis()
@@ -548,9 +553,10 @@ class SavingsReaderService : AccessibilityService() {
     // Never Back: in the Costco app it switches to another tab instead of closing the receipt.
     val (done, how) =
       when {
-        closeTries == 1 && close != null -> tapCenter(close) to "tap at ${bounds.centerX()},${bounds.centerY()}"
-        closeTries == 2 && close != null ->
+        // Its accessibility click closes it; a tap on its reported position missed.
+        closeTries == 1 && close != null ->
           close.performAction(AccessibilityNodeInfo.ACTION_CLICK) to "click"
+        closeTries == 2 && close != null -> tapCenter(close) to "tap at ${bounds.centerX()},${bounds.centerY()}"
         title != null -> tapCloseXGuess(title)
         else -> false to "no X found"
       }
@@ -829,9 +835,13 @@ class SavingsReaderService : AccessibilityService() {
      * A receipt is open: its title is on screen, one of its bottom lines is, or the title is
      * still in the window but scrolled out of sight.
      */
-    private fun receiptShowing(root: AccessibilityNodeInfo, lines: List<TextLine>): Boolean =
+    private fun receiptShowing(
+      root: AccessibilityNodeInfo,
+      lines: List<TextLine>,
+      hiddenTitle: Boolean,
+    ): Boolean =
       lines.any { RECEIPT_TITLE.matches(it.text) || RECEIPT_MARKER.containsMatchIn(it.text) } ||
-        hasTitleAnywhere(root)
+        (hiddenTitle && hasTitleAnywhere(root))
 
     private fun hasTitleAnywhere(root: AccessibilityNodeInfo): Boolean {
       val stack = ArrayDeque<AccessibilityNodeInfo>()
