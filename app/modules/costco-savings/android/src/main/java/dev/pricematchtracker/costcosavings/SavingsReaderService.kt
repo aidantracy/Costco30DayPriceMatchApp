@@ -97,7 +97,28 @@ class SavingsReaderService : AccessibilityService() {
     lostBack = false
   }
 
+  /**
+   * Runs one step of the reading. A mistake in a step ends the reading with what was read so
+   * far and says what went wrong, instead of closing Price Match Tracker.
+   */
   private fun tick() {
+    try {
+      step()
+    } catch (e: Exception) {
+      val at = e.stackTrace.firstOrNull { it.className.contains("costcosavings") }
+      ReaderSession.log(
+        "Stopped: ${e.javaClass.simpleName}: ${e.message}" + (at?.let { " (line ${it.lineNumber})" } ?: "")
+      )
+      try {
+        ReaderSession.endReceipt()
+        finish()
+      } catch (_: Exception) {
+        ticking = false
+      }
+    }
+  }
+
+  private fun step() {
     val now = System.currentTimeMillis()
     if (ReaderSession.state != ReaderSession.State.RUNNING || runId != ReaderSession.runId) {
       ticking = false
@@ -544,7 +565,7 @@ class SavingsReaderService : AccessibilityService() {
    */
   private fun tapCloseXGuess(title: TextLine): Pair<Boolean, String> {
     val width = resources.displayMetrics.widthPixels
-    val x = (width - title.left - CLOSE_X_INSET).toFloat().coerceIn(title.right.toFloat(), width - 1f)
+    val x = maxOf(width - title.left - CLOSE_X_INSET, title.right).coerceAtMost(width - 1).toFloat()
     val y = (title.top + title.bottom) / 2f
     return tapAt(x, y) to "tap at ${x.toInt()},${y.toInt()} (guess)"
   }
@@ -558,6 +579,8 @@ class SavingsReaderService : AccessibilityService() {
   }
 
   private fun tapAt(x: Float, y: Float): Boolean {
+    val metrics = resources.displayMetrics
+    if (x < 0 || y < 0 || x >= metrics.widthPixels || y >= metrics.heightPixels) return false
     val point = Path().apply {
       moveTo(x, y)
       lineTo(x, y)
@@ -588,9 +611,14 @@ class SavingsReaderService : AccessibilityService() {
   private fun swipe(list: AccessibilityNodeInfo, up: Boolean): Boolean {
     val bounds = Rect()
     list.getBoundsInScreen(bounds)
+    // Only the part on screen: a scrolled area can reach above or below it, and a gesture
+    // off the screen is refused with an error.
+    val metrics = resources.displayMetrics
+    bounds.top = bounds.top.coerceIn(0, metrics.heightPixels - 1)
+    bounds.bottom = bounds.bottom.coerceIn(0, metrics.heightPixels - 1)
     if (bounds.height() < MIN_SWIPE_HEIGHT) return false
     // Right of the product photos, on the offer text; never off the screen.
-    val screen = resources.displayMetrics.widthPixels
+    val screen = metrics.widthPixels
     val x = (bounds.left + bounds.width() * 0.7f).coerceIn(1f, screen - 2f)
     val from = bounds.top + bounds.height() * (if (up) SWIPE_FROM else SWIPE_TO)
     val to = bounds.top + bounds.height() * (if (up) SWIPE_TO else SWIPE_FROM)
