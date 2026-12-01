@@ -42,6 +42,10 @@ class SavingsReaderService : AccessibilityService() {
   private var receiptStale = 0
   private var receiptLines = 0
   private var otherWindowLogged = false
+  // The card (its date) of the receipt being read, to find its text when Android says it's
+  // out of sight; and whether the X has been clicked without seeing the title.
+  private var receiptKey = ""
+  private var hiddenCloseTried = false
   private var listStale = 0
   private var listPagesTurned = 0
   // The receipt being opened: its card, when it was tapped and how many tries so far.
@@ -88,6 +92,8 @@ class SavingsReaderService : AccessibilityService() {
     receiptStale = 0
     listStale = 0
     otherWindowLogged = false
+    receiptKey = ""
+    hiddenCloseTried = false
     listPagesTurned = 0
     openingKey = ""
     openingSince = 0L
@@ -121,6 +127,9 @@ class SavingsReaderService : AccessibilityService() {
       }
     }
   }
+
+  /** The card of the receipt being opened or read, or "". */
+  private fun currentKey(): String = if (openingSince > 0) openingKey else receiptKey
 
   private fun step() {
     val now = System.currentTimeMillis()
@@ -166,7 +175,12 @@ class SavingsReaderService : AccessibilityService() {
         else
           (others.firstOrNull { hasTitle(it.second) }
             ?: others.firstOrNull { receiptShowing(it.first, it.second, hiddenTitle = false) }
-            ?.takeIf { !receiptShowing(root, lines, hiddenTitle = false) })
+              ?.takeIf { !receiptShowing(root, lines, hiddenTitle = false) }
+            // A receipt whose text is all reported out of sight: the window holding its date.
+            ?: currentKey().let { key ->
+              if (key.isEmpty() || hasReceiptDate(root, key)) null
+              else others.firstOrNull { hasReceiptDate(it.first, key) }
+            })
             ?.first
       if (receiptRoot != null && !otherWindowLogged) {
         otherWindowLogged = true
@@ -226,10 +240,16 @@ class SavingsReaderService : AccessibilityService() {
     // receipt is being read or scrolled back to its X, never once a close has been sent and
     // never as a sign that a new one opened.
     val hiddenTitle = openingSince == 0L && (receiptOpen || (closingSince > 0 && closeTries == 0))
-    val windowOpen = receiptShowing(root, lines, hiddenTitle)
+    val windowOpen =
+      receiptShowing(root, lines, hiddenTitle) ||
+        (openingSince == 0L && receiptOpen && hasReceiptDate(root, receiptKey))
     if (openingSince > 0) {
-      if (lines.any { RECEIPT_TITLE.matches(it.text) }) {
-        ReaderSession.log("Receipt window opened")
+      val seen = lines.any { RECEIPT_TITLE.matches(it.text) }
+      // A short receipt (a pharmacy one) can be open on screen while Android reports all of
+      // its text out of sight; its own date line, found anywhere, shows it opened.
+      if (seen || hasReceiptDate(root, openingKey)) {
+        ReaderSession.log(if (seen) "Receipt window opened" else "Receipt window opened (text out of sight)")
+        receiptKey = openingKey
         openingSince = 0
       } else if (now - openingSince < OPEN_TIMEOUT_MS) {
         later(TICK_MS)
@@ -249,6 +269,8 @@ class SavingsReaderService : AccessibilityService() {
         closeTries = 0
         scrollBacks = 0
         receiptScroll = null
+        receiptKey = ""
+        hiddenCloseTried = false
       } else if (now - closingSince < CLOSE_WAIT_MS) {
         later(TICK_MS)
         return
@@ -479,7 +501,8 @@ class SavingsReaderService : AccessibilityService() {
     // Every line in the window except the Costco app's own: positions can't be trusted here
     // (the window reports its title and text hundreds of pixels from where they're drawn), so
     // lines are told apart by their text. A filter by position read nothing at all.
-    val page =
+    var hiddenRead = false
+    var page =
       lines.filter { l ->
         !WINDOW_CHROME.matches(l.text) &&
           !HEADER.containsMatchIn(l.text) &&
@@ -487,6 +510,17 @@ class SavingsReaderService : AccessibilityService() {
           !LIST_CHROME.matches(l.text) &&
           !(CARD_DATE.matches(l.text))
       }
+    if (page.size < MIN_RECEIPT_LINES) {
+      // Nothing on screen as far as Android says: read the receipt's text where it is.
+      val hidden = hiddenReceiptLines(root, receiptKey).filter { l ->
+        !WINDOW_CHROME.matches(l.text) && !LIST_CHROME.matches(l.text) && !CARD_DATE.matches(l.text)
+      }
+      if (hidden.size > page.size) {
+        ReaderSession.log("Read ${hidden.size} lines that Android reports out of sight")
+        page = hidden
+        hiddenRead = true
+      }
+    }
     if (lines.any { it.text.equals("Gas Station Receipt", ignoreCase = true) }) {
       // Opened from a card without a readable label: nothing to price-match here.
       ReaderSession.discardReceipt()
@@ -504,9 +538,10 @@ class SavingsReaderService : AccessibilityService() {
     }
     val fresh = page.count { receiptSeen.add(it.text) }
     receiptStale = if (fresh == 0) receiptStale + 1 else 0
-    val atBottom = lines.any { ITEMS_SOLD.containsMatchIn(it.text) }
+    val atBottom = page.any { ITEMS_SOLD.containsMatchIn(it.text) }
     if (
       atBottom ||
+        hiddenRead ||
         receiptStale >= STALE_PAGES_TO_STOP ||
         ReaderSession.receiptPageCount() >= MAX_RECEIPT_PAGES ||
         scroller == null
@@ -516,7 +551,8 @@ class SavingsReaderService : AccessibilityService() {
     }
     // If a swipe didn't move it, try its own scroll-down action instead. Never "forward":
     // on a sideways pager that moves right, to another tab.
-    val swiped = receiptStale == 0 && swipeUp(scroller)
+    // Short swipes: the receipt moves further than the finger, and a long swipe skipped lines.
+    val swiped = receiptStale == 0 && swipe(scroller, up = true, RECEIPT_SWIPE_FROM, RECEIPT_SWIPE_TO)
     if (!swiped) {
       if (!scroller.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id)) {
         ReaderSession.log("Receipt window won't scroll")
@@ -547,6 +583,19 @@ class SavingsReaderService : AccessibilityService() {
   private fun closeWindow(root: AccessibilityNodeInfo, lines: List<TextLine>) {
     if (closingSince == 0L) closingSince = System.currentTimeMillis()
     val title = lines.firstOrNull { RECEIPT_TITLE.matches(it.text) }
+    if (title == null && !hiddenCloseTried) {
+      // The title and X are there but reported out of sight: their click still works.
+      hiddenCloseTried = true
+      val hidden = collect(root, visibleOnly = false).firstOrNull { RECEIPT_TITLE.matches(it.text) }
+      val x = hidden?.let { closeX(root, it) }
+      if (x != null && x.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+        closeTries += 1
+        ReaderSession.log("Closing the receipt window (try $closeTries, click on the X out of sight): sent")
+        closingSince = System.currentTimeMillis()
+        later(CLOSE_RECEIPT_MS)
+        return
+      }
+    }
     if (title == null && scrollBacks < MAX_SCROLL_BACKS) {
       // At the bottom of the receipt the title and its X are scrolled away: go back up first.
       scrollBacks += 1
@@ -630,8 +679,16 @@ class SavingsReaderService : AccessibilityService() {
    */
   private fun swipeUp(list: AccessibilityNodeInfo): Boolean = swipe(list, up = true)
 
-  /** Like [swipeUp]; with [up] false it drags down, back toward the top. */
-  private fun swipe(list: AccessibilityNodeInfo, up: Boolean): Boolean {
+  /**
+   * Like [swipeUp]; with [up] false it drags down, back toward the top. [far] and [near] are
+   * where the drag starts and ends, as parts of the list's height.
+   */
+  private fun swipe(
+    list: AccessibilityNodeInfo,
+    up: Boolean,
+    far: Float = SWIPE_FROM,
+    near: Float = SWIPE_TO,
+  ): Boolean {
     val bounds = Rect()
     list.getBoundsInScreen(bounds)
     // Only the part on screen: a scrolled area can reach above or below it, and a gesture
@@ -643,8 +700,8 @@ class SavingsReaderService : AccessibilityService() {
     // Right of the product photos, on the offer text; never off the screen.
     val screen = metrics.widthPixels
     val x = (bounds.left + bounds.width() * 0.7f).coerceIn(1f, screen - 2f)
-    val from = bounds.top + bounds.height() * (if (up) SWIPE_FROM else SWIPE_TO)
-    val to = bounds.top + bounds.height() * (if (up) SWIPE_TO else SWIPE_FROM)
+    val from = bounds.top + bounds.height() * (if (up) far else near)
+    val to = bounds.top + bounds.height() * (if (up) near else far)
     val drag = Path().apply {
       moveTo(x, from)
       lineTo(x, to)
@@ -744,6 +801,12 @@ class SavingsReaderService : AccessibilityService() {
     private const val POLL_MS = 50L
     private const val MIN_SWIPE_HEIGHT = 200
     private const val MAX_SCROLL_BACKS = 15
+    // Receipt pages: drag from 75% to 45% of the scroll area (the receipt moves further).
+    private const val RECEIPT_SWIPE_FROM = 0.75f
+    private const val RECEIPT_SWIPE_TO = 0.45f
+    // Fewer lines than this on screen: read the receipt's text out of sight instead.
+    private const val MIN_RECEIPT_LINES = 3
+    private const val MAX_BOX_DEPTH = 12
     private const val MAX_NODES = 3_000
 
     private const val MAX_RECEIPT_PAGES = 30
@@ -793,9 +856,11 @@ class SavingsReaderService : AccessibilityService() {
     // The receipt list behind the window: card labels and buttons.
     private val LIST_CHROME =
       Regex(
-        """^(view receipt|in[\s-]*warehouse|gas\s*station|online|warehouse|showing\b.*|print receipt|orders and purchases)$""",
+        """^(back|search|back search|change warehouse or delivery location|view receipt|in[\s-]*warehouse|gas\s*station|online|warehouse|showing\b.*|print receipt|orders and purchases)$""",
         RegexOption.IGNORE_CASE,
       )
+    private val CARD_KEY =
+      Regex("""(\d{1,2})/(\d{1,2})/(\d{4})\s*[-\u2013\u2014]?\s*(\d{1,2}):(\d{2})\s*([ap])""", RegexOption.IGNORE_CASE)
     // A card's date, "11/18/2026 - 06:01pm" (a receipt prints "11/18/2026 18:01 ...").
     private val CARD_DATE = Regex("""^\d{1,2}/\d{1,2}/\d{4}\s*[-\u2013]\s*\d{1,2}:\d{2}\s*[ap]m$""", RegexOption.IGNORE_CASE)
     // Lines only a receipt has (not the receipt list).
@@ -900,6 +965,59 @@ class SavingsReaderService : AccessibilityService() {
       return false
     }
 
+    /**
+     * The receipt's own date line for a card's [key] ("11/18/2026 - 06:00pm"): "11/18/2026 06:00"
+     * at its bottom or "11/18/2026 18:00" next to the payment. Null for a key without a time.
+     */
+    private fun receiptDate(key: String): Regex? {
+      val m = CARD_KEY.find(key) ?: return null
+      val (month, day, year, hour, minute, half) = m.destructured
+      val h12 = hour.toInt()
+      val h24 = (h12 % 12) + if (half.startsWith("p", ignoreCase = true)) 12 else 0
+      val date = "0?${month.toInt()}/0?${day.toInt()}/$year"
+      return Regex("""(^|\s)$date\s*(0?$h12|$h24):$minute(\b|\d)""")
+    }
+
+    /** Whether the receipt for [key] is in the window, in sight or not. */
+    private fun hasReceiptDate(root: AccessibilityNodeInfo, key: String): Boolean {
+      val date = receiptDate(key) ?: return false
+      return collect(root, visibleOnly = false).any { date.containsMatchIn(it.text) }
+    }
+
+    /**
+     * Every line of the receipt for [key], in sight or not: the text of the smallest element
+     * around its date line that also holds the receipt's title.
+     */
+    private fun hiddenReceiptLines(root: AccessibilityNodeInfo, key: String): List<TextLine> {
+      val date = receiptDate(key) ?: return emptyList()
+      val dateNode = nodesMatching(root) { date.containsMatchIn(it) }.firstOrNull() ?: return emptyList()
+      var box: AccessibilityNodeInfo? = dateNode.parent
+      var depth = 0
+      while (box != null && depth < MAX_BOX_DEPTH) {
+        val all = collect(box, visibleOnly = false)
+        if (all.any { RECEIPT_TITLE.matches(it.text) }) return all
+        box = box.parent
+        depth += 1
+      }
+      return emptyList()
+    }
+
+    /** Elements (in sight or not) whose own text matches [test]. */
+    private fun nodesMatching(root: AccessibilityNodeInfo, test: (String) -> Boolean): List<AccessibilityNodeInfo> {
+      val out = mutableListOf<AccessibilityNodeInfo>()
+      val stack = ArrayDeque<AccessibilityNodeInfo>()
+      stack.addLast(root)
+      var visited = 0
+      while (stack.isNotEmpty() && visited < MAX_NODES) {
+        val node = stack.removeLast()
+        visited += 1
+        for (i in 0 until node.childCount) node.getChild(i)?.let { stack.addLast(it) }
+        val text = node.text?.toString()?.replace(Regex("\\s+"), " ")?.trim() ?: continue
+        if (test(text)) out.add(node)
+      }
+      return out
+    }
+
     private fun hasAction(node: AccessibilityNodeInfo, id: Int) = node.actionList.any { it.id == id }
 
     /** Scrolls up and down: says so, or scrolls "forward" without offering left or right. */
@@ -928,7 +1046,6 @@ class SavingsReaderService : AccessibilityService() {
         val node = stack.removeLast()
         visited += 1
         for (i in 0 until node.childCount) node.getChild(i)?.let { stack.addLast(it) }
-        if (!node.isVisibleToUser) continue
         val b = Rect()
         node.getBoundsInScreen(b)
         if (b.isEmpty || b.left < title.right - 4) continue
@@ -989,7 +1106,7 @@ class SavingsReaderService : AccessibilityService() {
       lines.any { ITEM.matches(it.text) } && lines.any { VALID.containsMatchIn(it.text) }
 
     /** Every visible piece of text with its position on screen. */
-    private fun collect(root: AccessibilityNodeInfo): List<TextLine> {
+    private fun collect(root: AccessibilityNodeInfo, visibleOnly: Boolean = true): List<TextLine> {
       val out = mutableListOf<TextLine>()
       val stack = ArrayDeque<AccessibilityNodeInfo>()
       stack.addLast(root)
@@ -999,7 +1116,7 @@ class SavingsReaderService : AccessibilityService() {
         val node = stack.removeLast()
         visited += 1
         for (i in node.childCount - 1 downTo 0) node.getChild(i)?.let { stack.addLast(it) }
-        if (!node.isVisibleToUser) continue
+        if (visibleOnly && !node.isVisibleToUser) continue
         // A container's description often repeats its children's text, so only leaves use it.
         val text =
           node.text?.toString()
