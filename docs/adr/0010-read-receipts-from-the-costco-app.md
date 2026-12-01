@@ -22,3 +22,9 @@ The same service gets a second mode, **receipts**. When the owner taps **Read re
 - Only the first page of the list (ten receipts) is read. If recent receipts may be on the next page, the review says so.
 - It depends on the Costco app's labels (Account, Orders & Purchases, Warehouse, View Receipt, Close, Items Sold) and layout; a redesign can break it, and screenshot import stays as the fallback.
 - Receipt text (including card and membership details) stays on the phone; only parsed items and the receipt id are sent, as with screenshots.
+
+## Update: record while the owner scrolls (mode `record`)
+
+Phone testing showed the Costco app's receipt window is hard to drive: its reported text positions are offset from what's drawn, only a strip of the receipt is reported as visible, swipes move the receipt further than the finger (lines were skipped), short receipts are reported entirely out of sight, and the X closes only through its accessibility click.
+
+The receipts screen now uses a third mode, **record**, instead. **Record receipts** opens the Costco app; the owner opens each receipt and scrolls to its bottom. The service taps and swipes nothing: a moment after each change in the Costco app it keeps the receipt text on screen (filtered by text, not position). A receipt starts when its title, bottom lines or barcode show, and ends when a receipt with another barcode shows. A receipt reported entirely out of sight is read from the element around its title that holds its barcode. Returning to the app (or **Done**) ends the recording; the review and saving are unchanged. The automatic `receipts` mode stays in the service but isn't offered.

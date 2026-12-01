@@ -23,13 +23,21 @@ const STEP_TEXT: Record<string, string> = {
   waiting: 'Waiting for the Costco app…',
   finding: 'Opening your receipts…',
   reading: 'Reading your receipts…',
+  recording: 'Recording…',
 };
 
 /** The reader's status when it's about receipts, not a Warehouse Savings reading. */
 function receiptsStatus(): ReaderStatus | null {
   if (!canRead()) return null;
   const s = savingsReader.status();
-  return s.mode === 'receipts' ? s : null;
+  return s.mode === 'receipts' || s.mode === 'record' ? s : null;
+}
+
+/** Back from the Costco app while recording: that's the end of the recording. */
+function stopRecording() {
+  if (!canRead()) return;
+  const s = savingsReader.status();
+  if (s.mode === 'record' && s.state === 'running') savingsReader.stop();
 }
 
 export function ReadReceiptsScreen({ navigation }: Props) {
@@ -48,7 +56,9 @@ export function ReadReceiptsScreen({ navigation }: Props) {
   // Coming back from Settings or the Costco app.
   useEffect(() => {
     const sub = AppState.addEventListener('change', (s) => {
-      if (s === 'active') refresh();
+      if (s !== 'active') return;
+      stopRecording();
+      refresh();
     });
     return () => sub.remove();
   }, [refresh]);
@@ -73,7 +83,7 @@ export function ReadReceiptsScreen({ navigation }: Props) {
 
   function start() {
     setError(null);
-    if (!savingsReader.start('receipts')) {
+    if (!savingsReader.start('record')) {
       setError("The Costco app isn't installed on this phone.");
       return;
     }
@@ -124,6 +134,25 @@ export function ReadReceiptsScreen({ navigation }: Props) {
 
   if (!enabled) return <ReaderSetup what="receipts" />;
 
+  if (running && status?.mode === 'record') {
+    const count = status.receipts.length;
+    return (
+      <Message
+        title="Recording…"
+        body={`${count ? `${count} receipt${count === 1 ? '' : 's'} recorded so far. ` : ''}In the Costco app, open Account → Orders & Purchases → Warehouse, open each receipt and scroll slowly to its bottom. Come back here when you're done.`}
+        action={
+          <Button
+            title="Done"
+            onPress={() => {
+              savingsReader.stop();
+              refresh();
+            }}
+          />
+        }
+      />
+    );
+  }
+
   if (running) {
     const count = status?.receipts.length ?? 0;
     return (
@@ -170,17 +199,20 @@ export function ReadReceiptsScreen({ navigation }: Props) {
   return (
     <ScrollView style={styles.flex} contentContainerStyle={styles.container}>
       <Card>
-        <Text style={styles.title}>Read receipts from the Costco app</Text>
+        <Text style={styles.title}>Record receipts from the Costco app</Text>
         <Text style={styles.body}>
-          Tap Read: the Costco app opens all your warehouse receipts from the last 30 days, one by
-          one, and you come back here to check them before they&apos;re saved. Receipts you already
-          saved are skipped, and gas station receipts are left out (nothing to price-match).
+          Tap Record: the Costco app opens. Go to Account → Orders &amp; Purchases → Warehouse, open
+          each receipt from the last 30 days and scroll slowly to its bottom, then close it and open
+          the next. Come back here when you&apos;re done to check them before they&apos;re saved.
         </Text>
-        <Text style={styles.note}>Keep your phone unlocked until it comes back here.</Text>
+        <Text style={styles.note}>
+          Receipts you already saved are skipped, and gas station receipts are left out (nothing to
+          price-match).
+        </Text>
       </Card>
       {problem ? <Text style={styles.problem}>{problem}</Text> : null}
       <ErrorText>{error}</ErrorText>
-      <Button title="Read receipts" onPress={start} />
+      <Button title="Record receipts" onPress={start} />
     </ScrollView>
   );
 }
@@ -318,7 +350,7 @@ function Review(props: {
           onPress={props.onScreenshots}
         />
       ) : null}
-      <Button title="Read again" variant="secondary" onPress={props.onAgain} />
+      <Button title="Record again" variant="secondary" onPress={props.onAgain} />
     </ScrollView>
   );
 }

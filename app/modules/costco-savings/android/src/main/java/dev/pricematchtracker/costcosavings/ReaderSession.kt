@@ -3,6 +3,7 @@ package dev.pricematchtracker.costcosavings
 internal const val COSTCO_PACKAGE = "com.costco.app.android"
 internal const val MODE_SAVINGS = "savings"
 internal const val MODE_RECEIPTS = "receipts"
+internal const val MODE_RECORD = "record"
 
 /** One piece of text on the Costco app's screen and where it is, in screen pixels. */
 internal data class TextLine(
@@ -33,6 +34,10 @@ internal object ReaderSession {
 
   /** ...or after this long in all, so the service can't be left active. */
   const val MAX_MS = 8 * 60 * 1000L
+
+  /** Recording while the owner scrolls: they set the pace, so allow longer pauses and runs. */
+  const val RECORD_IDLE_TIMEOUT_MS = 5 * 60 * 1000L
+  const val RECORD_MAX_MS = 20 * 60 * 1000L
 
   @Volatile var state = State.IDLE
     private set
@@ -82,8 +87,12 @@ internal object ReaderSession {
     state = State.RUNNING
   }
 
-  fun isActive(now: Long): Boolean =
-    state == State.RUNNING && now - progressAt < IDLE_TIMEOUT_MS && now - startedAt < MAX_MS
+  fun isActive(now: Long): Boolean {
+    val recording = mode == MODE_RECORD
+    val idle = if (recording) RECORD_IDLE_TIMEOUT_MS else IDLE_TIMEOUT_MS
+    val max = if (recording) RECORD_MAX_MS else MAX_MS
+    return state == State.RUNNING && now - progressAt < idle && now - startedAt < max
+  }
 
   /** New offers were read: keep going. */
   fun progress(now: Long) {
@@ -127,6 +136,10 @@ internal object ReaderSession {
 
   @Synchronized
   fun receiptCount(): Int = receipts.size
+
+  /** Whether a receipt is being read or recorded. */
+  @Synchronized
+  fun inReceipt(): Boolean = receipt != null
 
   /** Drops the receipt being read, such as a gas station receipt. */
   @Synchronized

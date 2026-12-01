@@ -28,6 +28,7 @@ const mockReader = {
   installed: true,
   status: base,
   start: jest.fn(),
+  stop: jest.fn(),
   clear: jest.fn(),
 };
 
@@ -38,13 +39,17 @@ jest.mock('../../prices/savingsReader', () => ({
   savingsReader: {
     isServiceEnabled: () => mockReader.enabled,
     openSettings: jest.fn(),
-    start: (mode: string) => {
+    start: (mode: 'receipts' | 'record') => {
       mockReader.start(mode);
       if (!mockReader.installed) return false;
-      mockReader.status = { ...mockReader.status, state: 'running', step: 'finding' };
+      mockReader.status = { ...mockReader.status, state: 'running', mode, step: 'opening' };
       return true;
     },
     cancel: jest.fn(),
+    stop: () => {
+      mockReader.stop();
+      mockReader.status = { ...mockReader.status, state: 'done' };
+    },
     clear: () => mockReader.clear(),
     status: () => mockReader.status,
   },
@@ -101,7 +106,25 @@ test('asks for the accessibility permission first', async () => {
 test('ignores a Warehouse Savings reading', async () => {
   mockReader.status = { ...base, mode: 'savings', state: 'done' };
   await setup();
-  expect(screen.getByRole('button', { name: 'Read receipts' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Record receipts' })).toBeTruthy();
+});
+
+test('records receipts while the owner scrolls, then stops on Done', async () => {
+  await setup();
+  await fireEvent.press(screen.getByRole('button', { name: 'Record receipts' }));
+  expect(mockReader.start).toHaveBeenCalledWith('record');
+  expect(screen.getByText('Recording…')).toBeTruthy();
+
+  mockReader.status = { ...mockReader.status, receipts: [pages(SIMPLE_RECEIPT)] };
+  await act(async () => {
+    jest.advanceTimersByTime(1000);
+  });
+  expect(screen.getByText(/1 receipt recorded so far/)).toBeTruthy();
+
+  await fireEvent.press(screen.getByRole('button', { name: 'Done' }));
+  expect(mockReader.stop).toHaveBeenCalled();
+  expect(screen.getByText('1 receipt read')).toBeTruthy();
+  expect(screen.getByText('Everything adds up.')).toBeTruthy();
 });
 
 test('reads receipts, shows which add up and saves those', async () => {
@@ -109,9 +132,8 @@ test('reads receipts, shows which add up and saves those', async () => {
     r.replace('24.99', '29.99'),
   );
   const { calls, navigation } = await setup();
-  await fireEvent.press(screen.getByRole('button', { name: 'Read receipts' }));
-  expect(mockReader.start).toHaveBeenCalledWith('receipts');
-  expect(screen.getByText('Opening your receipts…')).toBeTruthy();
+  await fireEvent.press(screen.getByRole('button', { name: 'Record receipts' }));
+  expect(mockReader.start).toHaveBeenCalledWith('record');
 
   mockReader.status = {
     ...base,

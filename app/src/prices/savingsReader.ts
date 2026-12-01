@@ -4,8 +4,11 @@ import type { OcrElement } from '../parsing/types';
 
 export type ReaderState = 'idle' | 'running' | 'done' | 'failed' | 'cancelled';
 
-/** What a reading is for: Warehouse Savings, or recent warehouse receipts. */
-export type ReaderMode = 'savings' | 'receipts';
+/**
+ * What a reading is for: Warehouse Savings, recent warehouse receipts opened by the app, or
+ * receipts recorded while the owner opens and scrolls through them.
+ */
+export type ReaderMode = 'savings' | 'receipts' | 'record';
 
 export interface ReaderStatus {
   state: ReaderState;
@@ -49,6 +52,7 @@ interface CostcoSavingsModule {
   start(mode: ReaderMode): boolean;
   status(): NativeStatus;
   cancel(): void;
+  stop?(): void;
   clear(): void;
 }
 
@@ -79,6 +83,12 @@ export const savingsReader = {
   /** Opens the Costco app and starts reading. False when the Costco app isn't installed. */
   start: (mode: ReaderMode = 'savings') => mod().start(mode),
   cancel: () => mod().cancel(),
+  /** Ends a recording and keeps what was recorded. */
+  stop: () => {
+    const m = mod();
+    if (m.stop) m.stop();
+    else m.cancel();
+  },
   clear: () => mod().clear(),
   status(): ReaderStatus {
     const s = mod().status();

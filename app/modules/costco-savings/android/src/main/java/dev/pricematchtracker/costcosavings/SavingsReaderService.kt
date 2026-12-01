@@ -45,6 +45,13 @@ class SavingsReaderService : AccessibilityService() {
   // The card (its date) of the receipt being read, to find its text when Android says it's
   // out of sight; and whether the X has been clicked without seeing the title.
   private var receiptKey = ""
+
+  // Recording: a capture is pending, the receipt being recorded (its barcode), the last page.
+  private var recordPending = false
+  private var recordId = ""
+  private var recordCount = 0
+  private var recordPages = 0
+  private var lastRecordPage = ""
   private var hiddenCloseTried = false
   private var listStale = 0
   private var listPagesTurned = 0
@@ -66,6 +73,11 @@ class SavingsReaderService : AccessibilityService() {
 
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
     lastEventAt = System.currentTimeMillis()
+    if (ReaderSession.state == ReaderSession.State.RUNNING && ReaderSession.mode == MODE_RECORD) {
+      if (runId != ReaderSession.runId) startRun()
+      scheduleRecord()
+      return
+    }
     if (ticking || ReaderSession.state != ReaderSession.State.RUNNING) return
     if (runId != ReaderSession.runId) startRun()
     ticking = true
@@ -94,6 +106,11 @@ class SavingsReaderService : AccessibilityService() {
     otherWindowLogged = false
     receiptKey = ""
     hiddenCloseTried = false
+    recordPending = false
+    recordId = ""
+    recordCount = 0
+    recordPages = 0
+    lastRecordPage = ""
     listPagesTurned = 0
     openingKey = ""
     openingSince = 0L
@@ -230,6 +247,106 @@ class SavingsReaderService : AccessibilityService() {
       }
       afterScroll()
     }
+  }
+
+  // ---------- recording (the owner opens and scrolls; nothing is tapped) ----------
+
+  /** Captures the screen a moment after the Costco app changes, at most once per pause. */
+  private fun scheduleRecord() {
+    if (recordPending) return
+    recordPending = true
+    handler.postDelayed({
+      recordPending = false
+      try {
+        record()
+      } catch (e: Exception) {
+        val at = e.stackTrace.firstOrNull { it.className.contains("costcosavings") }
+        ReaderSession.log(
+          "Skipped a screen: ${e.javaClass.simpleName}: ${e.message}" +
+            (at?.let { " (line ${it.lineNumber})" } ?: "")
+        )
+      }
+    }, RECORD_DELAY_MS)
+  }
+
+  /**
+   * Keeps the receipt text on screen. A receipt starts when one shows (its title, its bottom
+   * lines or its barcode) and ends when a receipt with another barcode shows, or when the
+   * recording stops. Pages in between belong to it; the parser joins their overlaps.
+   */
+  private fun record() {
+    val now = System.currentTimeMillis()
+    if (ReaderSession.state != ReaderSession.State.RUNNING || ReaderSession.mode != MODE_RECORD) return
+    if (!ReaderSession.isActive(now)) {
+      endRecorded()
+      ReaderSession.finish()
+      stop()
+      return
+    }
+    if (!hinted) {
+      hinted = true
+      ReaderSession.log("Recording: open each receipt and scroll to its bottom")
+      Toast.makeText(
+        this,
+        "Recording: open a receipt and scroll slowly to its bottom, then the next one. Come back to Price Match Tracker when you're done.",
+        Toast.LENGTH_LONG,
+      ).show()
+    }
+    val roots =
+      windows.mapNotNull { it.root }.filter { it.packageName?.toString() == COSTCO_PACKAGE }
+        .ifEmpty { listOfNotNull(rootInActiveWindow).filter { it.packageName?.toString() == COSTCO_PACKAGE } }
+    if (roots.isEmpty()) return
+    val views = roots.map { it to collect(it) }
+    if (views.any { (_, l) -> l.any { it.text.equals("Gas Station Receipt", ignoreCase = true) } }) return
+
+    // A receipt on screen: its title or bottom lines, in the window with the most receipt text.
+    var page =
+      views
+        .filter { (_, l) -> l.any { RECEIPT_TITLE.matches(it.text) || RECEIPT_MARKER.containsMatchIn(it.text) } }
+        .map { receiptText(it.second) }
+        .maxByOrNull { it.size }
+    // The middle of a receipt: no title or bottom lines, but receipt rows.
+    if (page == null && ReaderSession.inReceipt()) {
+      page = views.map { receiptText(it.second) }.filter { looksLikeReceipt(it) }.maxByOrNull { it.size }
+    }
+    // A receipt Android reports entirely out of sight (a short pharmacy receipt).
+    if (page == null || page.size < MIN_RECEIPT_LINES) {
+      val hidden = roots.map { hiddenReceiptBox(it) }.filter { it.isNotEmpty() }.maxByOrNull { it.size }
+      if (hidden != null && barcodeOf(hidden) != null && hidden.size > (page?.size ?: 0)) {
+        page = receiptText(hidden)
+      }
+    }
+    if (page == null || page.size < MIN_RECEIPT_LINES) return
+
+    val id = barcodeOf(page)
+    if (ReaderSession.inReceipt() && id != null && recordId.isNotEmpty() && id != recordId) endRecorded()
+    if (!ReaderSession.inReceipt()) {
+      // Only a receipt's own lines start one, not stray rows.
+      if (id == null && page.none { RECEIPT_TITLE.matches(it.text) || RECEIPT_MARKER.containsMatchIn(it.text) }) return
+      ReaderSession.startReceipt()
+      recordCount += 1
+      recordPages = 0
+      lastRecordPage = ""
+      recordId = id ?: ""
+      ReaderSession.log("Recording receipt $recordCount")
+    }
+    if (recordId.isEmpty() && id != null) recordId = id
+    val key = page.joinToString("\n") { it.text }
+    if (key == lastRecordPage || recordPages >= MAX_RECORD_PAGES) return
+    lastRecordPage = key
+    ReaderSession.addReceiptPage(page)
+    recordPages += 1
+    ReaderSession.step = "recording"
+    ReaderSession.progress(now)
+  }
+
+  /** Ends the receipt being recorded, if any. */
+  private fun endRecorded() {
+    if (!ReaderSession.inReceipt()) return
+    ReaderSession.log("Receipt $recordCount: $recordPages screens")
+    ReaderSession.endReceipt()
+    recordId = ""
+    lastRecordPage = ""
   }
 
   // ---------- receipts ----------
@@ -807,6 +924,9 @@ class SavingsReaderService : AccessibilityService() {
     // Fewer lines than this on screen: read the receipt's text out of sight instead.
     private const val MIN_RECEIPT_LINES = 3
     private const val MAX_BOX_DEPTH = 12
+    // Recording: wait this long after a change before capturing; most screens per receipt.
+    private const val RECORD_DELAY_MS = 250L
+    private const val MAX_RECORD_PAGES = 400
     private const val MAX_NODES = 3_000
 
     private const val MAX_RECEIPT_PAGES = 30
@@ -857,6 +977,12 @@ class SavingsReaderService : AccessibilityService() {
     private val LIST_CHROME =
       Regex(
         """^(back|search|back search|change warehouse or delivery location|view receipt|in[\s-]*warehouse|gas\s*station|online|warehouse|showing\b.*|print receipt|orders and purchases)$""",
+        RegexOption.IGNORE_CASE,
+      )
+    private val BARCODE_LINE = Regex("""21\d{18,22}""")
+    private val RECEIPT_ROW =
+      Regex(
+        """^(\d{1,6}\.\d{2}-?(\s+[A-Z])?|[A-Z]?\s*\d{3,7}|subtotal|tax|\**\s*total|amount:.*|visa|change)$""",
         RegexOption.IGNORE_CASE,
       )
     private val CARD_KEY =
@@ -976,6 +1102,42 @@ class SavingsReaderService : AccessibilityService() {
       val h24 = (h12 % 12) + if (half.startsWith("p", ignoreCase = true)) 12 else 0
       val date = "0?${month.toInt()}/0?${day.toInt()}/$year"
       return Regex("""(^|\s)$date\s*(0?$h12|$h24):$minute(\b|\d)""")
+    }
+
+    /** A receipt's text: every line but the Costco app's own (header, tabs, list, buttons). */
+    private fun receiptText(lines: List<TextLine>): List<TextLine> =
+      lines.filter { l ->
+        !WINDOW_CHROME.matches(l.text) &&
+          !HEADER.containsMatchIn(l.text) &&
+          !TAB_BAR.matches(l.text) &&
+          !LIST_CHROME.matches(l.text) &&
+          !CARD_DATE.matches(l.text)
+      }
+
+    /** Rows like a receipt's: prices, item numbers, totals. */
+    private fun looksLikeReceipt(lines: List<TextLine>): Boolean =
+      lines.count { RECEIPT_ROW.containsMatchIn(it.text) } >= 2
+
+    /** The receipt's barcode number ("21" and about 20 digits), which identifies it. */
+    private fun barcodeOf(lines: List<TextLine>): String? =
+      lines.firstNotNullOfOrNull { l -> BARCODE_LINE.matchEntire(l.text.replace(" ", ""))?.value }
+
+    /**
+     * Every line, in sight or not, of the smallest element around a receipt title that also
+     * holds the receipt's barcode. Empty if there's none.
+     */
+    private fun hiddenReceiptBox(root: AccessibilityNodeInfo): List<TextLine> {
+      for (title in nodesMatching(root) { RECEIPT_TITLE.matches(it) }) {
+        var box: AccessibilityNodeInfo? = title.parent
+        var depth = 0
+        while (box != null && depth < MAX_BOX_DEPTH) {
+          val all = collect(box, visibleOnly = false)
+          if (barcodeOf(all) != null) return all
+          box = box.parent
+          depth += 1
+        }
+      }
+      return emptyList()
     }
 
     /** Whether the receipt for [key] is in the window, in sight or not. */
