@@ -1,7 +1,7 @@
 import { parseAmountCents } from './amounts';
 import type { Check, ParsedReceipt, ReceiptId, ReceiptItem } from './types';
 
-export const PARSER_VERSION = 'warehouse-receipt/2';
+export const PARSER_VERSION = 'warehouse-receipt/3';
 
 // Item: optional one-letter code, item number, description, price, optional tax flag.
 const ITEM = /^(?:[A-Z]\s+)?(\d{3,7})\s+(.+?)\s+(\d{1,6}\.\d{2})(?:\s+[A-Z])?$/;
@@ -13,6 +13,10 @@ const SUBTOTAL = /^SUBTOTAL\s+(\d{1,6}\.\d{2})$/;
 const TAX = /^TAX\s+(\d{1,6}\.\d{2})$/;
 const TOTAL = /^(?:\*+\s*)?TOTAL\s+(\d{1,6}\.\d{2})$/;
 const INSTANT_SAVINGS = /^INSTANT SAVINGS\s+\$?(\d{1,6}\.\d{2})$/;
+// Read from the Costco app, the label and its amount can land in different rows, with the
+// date line in between: "INSTANT SAVINGS 10/01/2026 10:30", then "... $5.00".
+const INSTANT_SAVINGS_LABEL = /^INSTANT SAVINGS\b/;
+const DOLLARS = /\$(\d{1,6}\.\d{2})(?!\d)/;
 const ITEMS_SOLD = /^(?:TOTAL NUMBER OF ITEMS SOLD\s*=|Items Sold:?)\s*(\d{1,4})$/i;
 // The receipt identifier appears in three places; any one is enough (spike S-1).
 const FOOTER = /Whse:\s*(\d{1,4})\s+Trm:\s*(\d{1,3})\s+Trn:\s*(\d{1,4})/i;
@@ -48,6 +52,8 @@ export function parseWarehouseReceipt(input: string[]): ParsedReceipt {
   let idDate: string | null = null;
   let date: string | null = null;
   let pending: { quantity: number; unitCents: number } | null = null;
+  // The INSTANT SAVINGS label was seen without its amount: the next row has it.
+  let savingsLabel = false;
   // Only rows between the first receipt line and the subtotal can be missed items; text
   // above (the phone's status bar, the app's header, the store address) is ignored.
   let started = false;
@@ -56,6 +62,10 @@ export function parseWarehouseReceipt(input: string[]): ParsedReceipt {
 
   for (const row of rows) {
     let m: RegExpExecArray | null;
+    if (savingsLabel) {
+      savingsLabel = false;
+      if ((m = DOLLARS.exec(row))) savings ??= parseAmountCents(m[1]);
+    }
     const wasItem = previousWasItem;
     previousWasItem = false;
     if (PAYMENT.test(row)) continue;
@@ -94,6 +104,11 @@ export function parseWarehouseReceipt(input: string[]): ParsedReceipt {
     }
     if ((m = INSTANT_SAVINGS.exec(row))) {
       savings = parseAmountCents(m[1]);
+      continue;
+    }
+    if (INSTANT_SAVINGS_LABEL.test(row)) {
+      if ((m = DOLLARS.exec(row))) savings ??= parseAmountCents(m[1]);
+      else savingsLabel = true;
       continue;
     }
     if ((m = ITEMS_SOLD.exec(row))) {

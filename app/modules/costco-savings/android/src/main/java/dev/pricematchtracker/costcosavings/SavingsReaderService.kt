@@ -296,7 +296,12 @@ class SavingsReaderService : AccessibilityService() {
       windows.mapNotNull { it.root }.filter { it.packageName?.toString() == COSTCO_PACKAGE }
         .ifEmpty { listOfNotNull(rootInActiveWindow).filter { it.packageName?.toString() == COSTCO_PACKAGE } }
     if (roots.isEmpty()) return
-    val views = roots.map { it to collect(it) }
+    // Without the receipt list's cards behind the receipt: their "Total $12.34" and warehouse
+    // names mixed into receipts and threw off how screens were joined.
+    val views = roots.map { r ->
+      val cards = cardLines(r)
+      r to collect(r).filter { it !in cards }
+    }
     if (views.any { (_, l) -> l.any { it.text.equals("Gas Station Receipt", ignoreCase = true) } }) return
 
     // A receipt on screen: its title or bottom lines, in the window with the most receipt text.
@@ -924,6 +929,7 @@ class SavingsReaderService : AccessibilityService() {
     // Fewer lines than this on screen: read the receipt's text out of sight instead.
     private const val MIN_RECEIPT_LINES = 3
     private const val MAX_BOX_DEPTH = 12
+    private const val MAX_CARD_DEPTH = 6
     // Recording: wait this long after a change before capturing; most screens per receipt.
     private const val RECORD_DELAY_MS = 250L
     private const val MAX_RECORD_PAGES = 400
@@ -976,13 +982,13 @@ class SavingsReaderService : AccessibilityService() {
     // The receipt list behind the window: card labels and buttons.
     private val LIST_CHROME =
       Regex(
-        """^(back|search|back search|change warehouse or delivery location|view receipt|in[\s-]*warehouse|gas\s*station|online|warehouse|showing\b.*|print receipt|orders and purchases)$""",
+        """^(back|search|back search|back to top|installation services|last \d+ months|your receipts will appear.*|change warehouse or delivery location|view receipt|in[\s-]*warehouse|gas\s*station|online|warehouse|showing\b.*|print receipt|orders and purchases)$""",
         RegexOption.IGNORE_CASE,
       )
     private val BARCODE_LINE = Regex("""21\d{18,22}""")
     private val RECEIPT_ROW =
       Regex(
-        """^(\d{1,6}\.\d{2}-?(\s+[A-Z])?|[A-Z]?\s*\d{3,7}|subtotal|tax|\**\s*total|amount:.*|visa|change)$""",
+        """^(\d{1,6}\.\d{2}-?(\s+[A-Z])?|[A-Z]?\s*\d{3,7}|subtotal|tax|\*+\s*total|amount:.*|visa|change)$""",
         RegexOption.IGNORE_CASE,
       )
     private val CARD_KEY =
@@ -1111,8 +1117,33 @@ class SavingsReaderService : AccessibilityService() {
           !HEADER.containsMatchIn(l.text) &&
           !TAB_BAR.matches(l.text) &&
           !LIST_CHROME.matches(l.text) &&
+          // A card's "Total" label; the receipt prints "TOTAL".
+          l.text != "Total" &&
           !CARD_DATE.matches(l.text)
       }
+
+    /**
+     * The text of every card in the receipt list (in sight or not): the smallest element around
+     * each "View Receipt" that also holds the card's date, unless it holds a receipt too.
+     */
+    private fun cardLines(root: AccessibilityNodeInfo): Set<TextLine> {
+      val out = mutableSetOf<TextLine>()
+      for (button in nodesMatching(root) { it.equals(VIEW_RECEIPT, ignoreCase = true) }) {
+        var box: AccessibilityNodeInfo? = button.parent
+        var depth = 0
+        while (box != null && depth < MAX_CARD_DEPTH) {
+          val all = collect(box, visibleOnly = false)
+          if (all.any { RECEIPT_TITLE.matches(it.text) || BARCODE_LINE.matches(it.text.replace(" ", "")) }) break
+          if (all.any { DATE_ANY.containsMatchIn(it.text) }) {
+            out.addAll(all)
+            break
+          }
+          box = box.parent
+          depth += 1
+        }
+      }
+      return out
+    }
 
     /** Rows like a receipt's: prices, item numbers, totals. */
     private fun looksLikeReceipt(lines: List<TextLine>): Boolean =

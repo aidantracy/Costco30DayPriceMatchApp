@@ -34,6 +34,18 @@ describe('parseWarehouseReceipt', () => {
     });
   });
 
+  it('finds instant savings whose amount landed in the next row', () => {
+    // As read from the Costco app: the date line splits the label from its amount.
+    const split = SIMPLE_RECEIPT.flatMap((r) =>
+      r === 'INSTANT SAVINGS $5.00'
+        ? ['INSTANT SAVINGS 10/01/202610:30', '999 2 123 45 $5.00']
+        : [r],
+    );
+    const read = parseWarehouseReceipt(split);
+    expect(read.instantSavingsCents).toBe(500);
+    expect(read.balanced).toBe(true);
+  });
+
   it('balances when every check passes', () => {
     expect(parsed.checks.every((c) => c.passed)).toBe(true);
     expect(parsed.balanced).toBe(true);
