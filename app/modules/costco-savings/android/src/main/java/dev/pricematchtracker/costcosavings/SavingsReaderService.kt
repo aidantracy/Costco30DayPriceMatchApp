@@ -40,6 +40,7 @@ class SavingsReaderService : AccessibilityService() {
   private val receiptSeen = mutableSetOf<String>()
   private var receiptOpen = false
   private var receiptStale = 0
+  private var receiptLines = 0
   private var listStale = 0
   private var listPagesTurned = 0
   // The receipt being opened: its card, when it was tapped and how many tries so far.
@@ -81,6 +82,7 @@ class SavingsReaderService : AccessibilityService() {
     cardTypes.clear()
     listKeys.clear()
     receiptSeen.clear()
+    receiptLines = 0
     receiptOpen = false
     receiptStale = 0
     listStale = 0
@@ -350,6 +352,7 @@ class SavingsReaderService : AccessibilityService() {
       ReaderSession.startReceipt()
       receiptOpen = true
       receiptSeen.clear()
+      receiptLines = 0
       receiptStale = 0
       // First a real tap on the screen; if that doesn't open it, the accessibility click.
       val tapped =
@@ -456,29 +459,24 @@ class SavingsReaderService : AccessibilityService() {
       ReaderSession.startReceipt()
       receiptOpen = true
       receiptSeen.clear()
+      receiptLines = 0
       receiptStale = 0
     }
     val scroller = receiptScroller(root, lines) ?: receiptScroll?.takeIf { it.refresh() }
     if (scroller != null) receiptScroll = scroller
     val area = Rect()
     scroller?.getBoundsInScreen(area)
-    // Everything between the title (or the app's header when the title has scrolled away) and
-    // the bottom tab bar. Not just the scroll area: it can be a strip near the bottom of the
-    // screen, and lines that stop above it when the receipt can't scroll further were lost
-    // (INSTANT SAVINGS, for one).
-    val title = lines.firstOrNull { RECEIPT_TITLE.matches(it.text) }
-    val top =
-      title?.bottom
-        ?: lines.filter { HEADER.containsMatchIn(it.text) }.maxOfOrNull { it.bottom }
-        ?: 0
-    val half = resources.displayMetrics.heightPixels / 2
-    val bottom =
-      lines.filter { it.top > half && TAB_BAR.matches(it.text) }.minOfOrNull { it.top }
-        ?: Int.MAX_VALUE
+    // Every line in the window except the Costco app's own: positions can't be trusted here
+    // (the window reports its title and text hundreds of pixels from where they're drawn), so
+    // lines are told apart by their text. A filter by position read nothing at all.
     val page =
-      lines
-        .filter { l -> (l.top + l.bottom) / 2 in top..bottom }
-        .filter { !WINDOW_CHROME.matches(it.text) }
+      lines.filter { l ->
+        !WINDOW_CHROME.matches(l.text) &&
+          !HEADER.containsMatchIn(l.text) &&
+          !TAB_BAR.matches(l.text) &&
+          !LIST_CHROME.matches(l.text) &&
+          !(CARD_DATE.matches(l.text))
+      }
     if (lines.any { it.text.equals("Gas Station Receipt", ignoreCase = true) }) {
       // Opened from a card without a readable label: nothing to price-match here.
       ReaderSession.discardReceipt()
@@ -487,6 +485,7 @@ class SavingsReaderService : AccessibilityService() {
       return
     }
     ReaderSession.addReceiptPage(page)
+    receiptLines += page.size
     if (ReaderSession.receiptPageCount() == 1) {
       ReaderSession.log(
         if (scroller == null) "Receipt window has no scroll area"
@@ -519,7 +518,8 @@ class SavingsReaderService : AccessibilityService() {
   }
 
   private fun closeReceipt(root: AccessibilityNodeInfo, lines: List<TextLine>, now: Long) {
-    ReaderSession.log("Read a receipt in ${ReaderSession.receiptPageCount()} pages")
+    ReaderSession.log("Read a receipt in ${ReaderSession.receiptPageCount()} pages, $receiptLines lines")
+    receiptLines = 0
     ReaderSession.endReceipt()
     ReaderSession.progress(now)
     receiptOpen = false
@@ -647,23 +647,37 @@ class SavingsReaderService : AccessibilityService() {
     val holdStroke = dragStroke.continueStroke(hold, 0, HOLD_MS, false)
     val gesture = GestureDescription.Builder().addStroke(dragStroke).build()
     val run = runId
+    // Android sometimes never reports back on a gesture; then the reading sat still until the
+    // screen was touched. Carry on after a while either way, but only once.
+    var answered = false
+    fun next(delayMs: Long) {
+      if (answered || run != runId) return
+      answered = true
+      handler.postDelayed({ afterScroll() }, delayMs)
+    }
     val sent =
       dispatchGesture(
         gesture,
         object : GestureResultCallback() {
           override fun onCompleted(description: GestureDescription?) {
-            if (run != runId) return
+            if (answered || run != runId) return
             val release = GestureDescription.Builder().addStroke(holdStroke).build()
             dispatchGesture(release, null, handler)
-            handler.postDelayed({ afterScroll() }, HOLD_MS)
+            next(HOLD_MS)
           }
 
           override fun onCancelled(description: GestureDescription?) {
-            if (run == runId) afterScroll()
+            next(0)
           }
         },
         handler,
       )
+    if (sent) {
+      handler.postDelayed({
+        if (!answered && run == runId) ReaderSession.log("A swipe got no answer; going on")
+        next(0)
+      }, SWIPE_MS + HOLD_MS + GESTURE_WATCHDOG_MS)
+    }
     return sent
   }
 
@@ -713,6 +727,7 @@ class SavingsReaderService : AccessibilityService() {
     private const val SWIPE_TO = 0.18f
     private const val SWIPE_MS = 300L
     private const val HOLD_MS = 100L
+    private const val GESTURE_WATCHDOG_MS = 2_500L
     // The list has settled when no change has been reported for this long.
     private const val QUIET_MS = 150L
     private const val MAX_SETTLE_MS = 1_000L
@@ -765,6 +780,14 @@ class SavingsReaderService : AccessibilityService() {
     // The Costco app's header above a receipt, and its bottom tab bar.
     private val HEADER = Regex("""^(orders\s*(&|and)\s*purchases|.*delivering to.*)$""", RegexOption.IGNORE_CASE)
     private val TAB_BAR = Regex("""^(explore|shop|account|warehouse|cart)$""", RegexOption.IGNORE_CASE)
+    // The receipt list behind the window: card labels and buttons.
+    private val LIST_CHROME =
+      Regex(
+        """^(view receipt|in[\s-]*warehouse|gas\s*station|online|warehouse|showing\b.*|print receipt|orders and purchases)$""",
+        RegexOption.IGNORE_CASE,
+      )
+    // A card's date, "11/18/2026 - 06:01pm" (a receipt prints "11/18/2026 18:01 ...").
+    private val CARD_DATE = Regex("""^\d{1,2}/\d{1,2}/\d{4}\s*[-\u2013]\s*\d{1,2}:\d{2}\s*[ap]m$""", RegexOption.IGNORE_CASE)
     // Lines only a receipt has (not the receipt list).
     private val RECEIPT_MARKER =
       Regex(
