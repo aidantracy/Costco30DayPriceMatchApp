@@ -462,16 +462,23 @@ class SavingsReaderService : AccessibilityService() {
     if (scroller != null) receiptScroll = scroller
     val area = Rect()
     scroller?.getBoundsInScreen(area)
-    // Inside the window, top to bottom; anything to the right is kept, since wide receipt
-    // lines (the price column) can run past the window's edge.
-    fun inWindow(all: List<TextLine>) =
-      if (scroller == null) all
-      else
-        all.filter { l ->
-          val middle = (l.top + l.bottom) / 2
-          middle in area.top..area.bottom && l.right > area.left
-        }
-    val page = inWindow(lines).filter { !WINDOW_CHROME.matches(it.text) }
+    // Everything between the title (or the app's header when the title has scrolled away) and
+    // the bottom tab bar. Not just the scroll area: it can be a strip near the bottom of the
+    // screen, and lines that stop above it when the receipt can't scroll further were lost
+    // (INSTANT SAVINGS, for one).
+    val title = lines.firstOrNull { RECEIPT_TITLE.matches(it.text) }
+    val top =
+      title?.bottom
+        ?: lines.filter { HEADER.containsMatchIn(it.text) }.maxOfOrNull { it.bottom }
+        ?: 0
+    val half = resources.displayMetrics.heightPixels / 2
+    val bottom =
+      lines.filter { it.top > half && TAB_BAR.matches(it.text) }.minOfOrNull { it.top }
+        ?: Int.MAX_VALUE
+    val page =
+      lines
+        .filter { l -> (l.top + l.bottom) / 2 in top..bottom }
+        .filter { !WINDOW_CHROME.matches(it.text) }
     if (lines.any { it.text.equals("Gas Station Receipt", ignoreCase = true) }) {
       // Opened from a card without a readable label: nothing to price-match here.
       ReaderSession.discardReceipt()
@@ -755,6 +762,9 @@ class SavingsReaderService : AccessibilityService() {
       )
     private val SHOWING =
       Regex("""showing\s+\d+\s*[-\u2013\u2014]\s*(\d+)\s+of\s+(\d+)""", RegexOption.IGNORE_CASE)
+    // The Costco app's header above a receipt, and its bottom tab bar.
+    private val HEADER = Regex("""^(orders\s*(&|and)\s*purchases|.*delivering to.*)$""", RegexOption.IGNORE_CASE)
+    private val TAB_BAR = Regex("""^(explore|shop|account|warehouse|cart)$""", RegexOption.IGNORE_CASE)
     // Lines only a receipt has (not the receipt list).
     private val RECEIPT_MARKER =
       Regex(
