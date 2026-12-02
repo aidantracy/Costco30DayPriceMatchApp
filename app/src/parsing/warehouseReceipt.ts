@@ -23,6 +23,7 @@ const FOOTER = /Whse:\s*(\d{1,4})\s+Trm:\s*(\d{1,3})\s+Trn:\s*(\d{1,4})/i;
 const DATE_WITH_IDS =
   /(\d{2})\/(\d{2})\/(\d{4})\s+\d{1,2}:\d{2}\s+(\d{1,4})\s+(\d{1,3})\s+(\d{1,4})(?:\s+\d{1,4})?$/;
 const BARCODE = /^21(\d{4})(\d{3})(\d{4})(\d{2})(\d{2})(\d{2})\d{4}$/;
+const BARCODE_IN_ROW = /(?<![\d.])(21\d{21})(?![\d.])/;
 const DATE = /(\d{2})\/(\d{2})\/(\d{4})\s+\d{1,2}:\d{2}/;
 // Payment details are recognized only so they can be dropped (NFR-03).
 const PAYMENT =
@@ -39,7 +40,7 @@ const TOTALS_WORD = /SUBTOTAL|TOTAL|TAX|SAVINGS|ITEMS/i;
 
 /** Parses the rows of a Costco warehouse receipt (layout recorded in spike S-1). */
 export function parseWarehouseReceipt(input: string[]): ParsedReceipt {
-  const rows = repairRows(input);
+  const rows = repairRows(input.flatMap(splitBarcode));
   const items: ReceiptItem[] = [];
   const discounts: { target: string; cents: number; after: number }[] = [];
   const unparsed: string[] = [];
@@ -209,6 +210,19 @@ function ids(warehouse: string, terminal: string, transaction: string) {
  * printed between the two lines of a wrapped description, or a price printed above its
  * tax flag.
  */
+/**
+ * The barcode number on its own row. Read from the Costco app, it can share a row with the
+ * first item: "E 2109... 1111111 ITEM 4.99 Y" becomes the barcode, then "E 1111111 ITEM 4.99 Y".
+ */
+function splitBarcode(row: string): string[] {
+  const m = BARCODE_IN_ROW.exec(row);
+  if (!m || m[1] === row.trim()) return [row];
+  const rest = `${row.slice(0, m.index)} ${row.slice(m.index + m[0].length)}`
+    .replace(/\s+/g, ' ')
+    .trim();
+  return rest ? [m[1], rest] : [m[1]];
+}
+
 export function repairRows(rows: string[]): string[] {
   const out = [...rows];
   for (let i = 0; i < out.length; i++) {

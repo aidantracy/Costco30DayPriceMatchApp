@@ -46,6 +46,19 @@ describe('parseWarehouseReceipt', () => {
     expect(read.balanced).toBe(true);
   });
 
+  it('reads the barcode and the first item when they share a row', () => {
+    const joined = SIMPLE_RECEIPT.flatMap((r, i, all) =>
+      r === '21099900201232610011030'
+        ? []
+        : i > 0 && all[i - 1] === '21099900201232610011030'
+          ? [`E 21099900201232610011030 ${r.replace(/^E /, '')}`]
+          : [r],
+    );
+    const read = parseWarehouseReceipt(joined);
+    expect(read.items.map((i) => i.itemNumber)).toEqual(['1111111', '2222222', '4444444']);
+    expect(read.balanced).toBe(true);
+  });
+
   it('balances when every check passes', () => {
     expect(parsed.checks.every((c) => c.passed)).toBe(true);
     expect(parsed.balanced).toBe(true);

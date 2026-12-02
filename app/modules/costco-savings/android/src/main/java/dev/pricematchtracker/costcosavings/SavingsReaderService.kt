@@ -339,6 +339,14 @@ class SavingsReaderService : AccessibilityService() {
     val key = page.joinToString("\n") { it.text }
     if (key == lastRecordPage || recordPages >= MAX_RECORD_PAGES) return
     lastRecordPage = key
+    // The same receipt read whole, from text Android reports out of sight too: the bottom of
+    // some receipts never showed as on screen, however far they were scrolled.
+    if (recordId.isNotEmpty()) {
+      roots.map { hiddenReceiptBox(it, recordId) }.maxByOrNull { it.size }
+        ?.let { receiptText(it) }
+        ?.takeIf { it.size >= MIN_RECEIPT_LINES }
+        ?.let { ReaderSession.setWholeReceipt(it) }
+    }
     ReaderSession.addReceiptPage(page)
     recordPages += 1
     ReaderSession.step = "recording"
@@ -1157,13 +1165,15 @@ class SavingsReaderService : AccessibilityService() {
      * Every line, in sight or not, of the smallest element around a receipt title that also
      * holds the receipt's barcode. Empty if there's none.
      */
-    private fun hiddenReceiptBox(root: AccessibilityNodeInfo): List<TextLine> {
+    private fun hiddenReceiptBox(root: AccessibilityNodeInfo, barcode: String? = null): List<TextLine> {
       for (title in nodesMatching(root) { RECEIPT_TITLE.matches(it) }) {
         var box: AccessibilityNodeInfo? = title.parent
         var depth = 0
         while (box != null && depth < MAX_BOX_DEPTH) {
           val all = collect(box, visibleOnly = false)
-          if (barcodeOf(all) != null) return all
+          val found = barcodeOf(all)
+          if (found != null && (barcode == null || found == barcode)) return all
+          if (found != null) break
           box = box.parent
           depth += 1
         }

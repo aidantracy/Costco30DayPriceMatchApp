@@ -71,12 +71,20 @@ internal object ReaderSession {
   private val receipts = mutableListOf<List<List<TextLine>>>()
   private var receipt: MutableList<List<TextLine>>? = null
 
+  /**
+   * Recording: the receipt being recorded read whole, in sight or not, when the Costco app
+   * has all of its text. Kept as a second reading of the same receipt; the app keeps
+   * whichever of the two reads more cleanly.
+   */
+  private var whole: List<TextLine>? = null
+
   @Synchronized
   fun begin(now: Long, mode: String = MODE_SAVINGS) {
     this.mode = mode
     pages.clear()
     receipts.clear()
     receipt = null
+    whole = null
     trace.clear()
     note = ""
     error = ""
@@ -117,6 +125,12 @@ internal object ReaderSession {
   @Synchronized
   fun startReceipt() {
     receipt = mutableListOf()
+    whole = null
+  }
+
+  @Synchronized
+  fun setWholeReceipt(page: List<TextLine>) {
+    if (receipt != null && page.size > (whole?.size ?: 0)) whole = page
   }
 
   @Synchronized
@@ -131,6 +145,8 @@ internal object ReaderSession {
   fun endReceipt() {
     val r = receipt ?: return
     if (r.isNotEmpty()) receipts.add(r.toList())
+    whole?.let { receipts.add(listOf(it)) }
+    whole = null
     receipt = null
   }
 
@@ -144,6 +160,7 @@ internal object ReaderSession {
   /** Drops the receipt being read, such as a gas station receipt. */
   @Synchronized
   fun discardReceipt() {
+    whole = null
     receipt = null
   }
 
