@@ -255,8 +255,13 @@ class SavingsReaderService : AccessibilityService() {
   private fun scheduleRecord() {
     if (recordPending) return
     recordPending = true
+    val scheduledAt = System.currentTimeMillis()
     handler.postDelayed({
       recordPending = false
+      // Changes that came in while waiting were let through without a capture of their own;
+      // capture once more after this one, so the screen where scrolling stopped (often the
+      // bottom of a receipt) is never missed.
+      val more = lastEventAt > scheduledAt
       try {
         record()
       } catch (e: Exception) {
@@ -266,6 +271,7 @@ class SavingsReaderService : AccessibilityService() {
             (at?.let { " (line ${it.lineNumber})" } ?: "")
         )
       }
+      if (more && ReaderSession.state == ReaderSession.State.RUNNING) scheduleRecord()
     }, RECORD_DELAY_MS)
   }
 
