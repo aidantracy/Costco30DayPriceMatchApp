@@ -95,9 +95,9 @@ describe('receipts read from the Costco app', () => {
     expect(r.rows.join(' ')).not.toContain('In-Warehouse Receipt');
   });
 
-  it('keeps a whole reading in layout order when the scrolled one lost the bottom', () => {
-    // Pieces of text with no position (-1), in layout order: the receipt's rows split apart.
-    const pieces = SIMPLE_RECEIPT.flatMap((row) =>
+  it('finishes a scrolled reading that lost the bottom with the layout-order reading', () => {
+    // Layout order without positions (-1); its middle is missing, its bottom isn't.
+    const pieces = SIMPLE_RECEIPT.filter((r) => !r.startsWith('E 4444444')).flatMap((row) =>
       /^(E )?\d{4,9} .+ \d+\.\d{2} Y$/.test(row) ? row.split(/ (?=\d+\.\d{2} Y$)/) : [row],
     );
     const whole = [
@@ -110,6 +110,17 @@ describe('receipts read from the Costco app', () => {
     const read = readReceipts([cut, whole], '2026-10-02');
     expect(read).toHaveLength(1);
     expect(read[0].problems).toEqual([]);
+    expect(read[0].receipt.items).toHaveLength(3);
     expect(read[0].receipt.itemsSold).toBe(3);
+  });
+
+  it('ignores a layout-order reading that does not add up on its own', () => {
+    const whole = [
+      ['21099900201232610011030', 'SUBTOTAL', '34.47'].map((text) => ({
+        text,
+        frame: { left: -1, top: -1, right: -1, bottom: -1 },
+      })),
+    ];
+    expect(readReceipts([whole], '2026-10-02')).toEqual([]);
   });
 });

@@ -59,6 +59,22 @@ describe('parseWarehouseReceipt', () => {
     expect(read.balanced).toBe(true);
   });
 
+  it('pairs SUBTOTAL and TAX read before their amounts', () => {
+    const rows = SIMPLE_RECEIPT.flatMap((r) =>
+      r === 'SUBTOTAL 34.47' ? ['SUBTOTAL TAX 34.47 2.07'] : r === 'TAX 2.07' ? [] : [r],
+    );
+    const read = parseWarehouseReceipt(rows);
+    expect(read).toMatchObject({ subtotalCents: 3447, taxCents: 207 });
+    expect(read.balanced).toBe(true);
+  });
+
+  it('reads a receipt once when its pages were read twice', () => {
+    const read = parseWarehouseReceipt([...SIMPLE_RECEIPT.slice(0, 12), ...SIMPLE_RECEIPT]);
+    expect(read.items).toHaveLength(3);
+    expect(read.items[1].discountCents).toBe(500);
+    expect(read.balanced).toBe(true);
+  });
+
   it('balances when every check passes', () => {
     expect(parsed.checks.every((c) => c.passed)).toBe(true);
     expect(parsed.balanced).toBe(true);

@@ -14,10 +14,14 @@ export function rowsInOrder(texts: string[]): string[] {
   for (let i = 0; i < texts.length; i++) {
     const text = texts[i].replace(/\s+/g, ' ').trim();
     if (!text) continue;
-    // "****" then "TOTAL" stay one row.
-    if (STARTS_ROW.test(text) && !(row.length === 1 && /^\*+$/.test(row[0]))) end();
+    // "****" then "TOTAL" stay one row, and so do labels read before their amounts
+    // ("SUBTOTAL", "TAX", "34.47", "2.07"); the parser pairs them up.
+    const labelsOnly = row.length > 0 && row.every((w) => /^(\*+|SUBTOTAL|TAX)$/.test(w));
+    if (STARTS_ROW.test(text) && !labelsOnly) end();
     row.push(text);
-    if (PRICE.test(text)) {
+    const labels = row.filter((w) => /^(SUBTOTAL|TAX)$/.test(w)).length;
+    const amounts = row.length - labels - row.filter((w) => /^\*+$/.test(w)).length;
+    if (PRICE.test(text) && (labels < 2 || amounts >= labels)) {
       // The tax flag printed under the price: "Y" or "N".
       if (!/\s[A-Z]$/.test(text) && TAX_FLAG.test(texts[i + 1]?.trim() ?? ''))
         row.push(texts[++i].trim());

@@ -84,3 +84,10 @@ test('a receipt rebuilt from layout order reads like its screenshot', () => {
   expect(fromOrder.receiptId).toEqual(fromRows.receiptId);
   expect(fromOrder.itemsSold).toBe(3);
 });
+
+test('keeps a totals block read label column first together for the parser', () => {
+  expect(rowsInOrder(['SUBTOTAL', 'TAX', '34.47', '2.07', '****', 'TOTAL', '36.54'])).toEqual([
+    'SUBTOTAL TAX 34.47 2.07',
+    '**** TOTAL 36.54',
+  ]);
+});

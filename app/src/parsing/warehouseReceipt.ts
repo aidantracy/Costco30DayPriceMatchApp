@@ -40,7 +40,7 @@ const TOTALS_WORD = /SUBTOTAL|TOTAL|TAX|SAVINGS|ITEMS/i;
 
 /** Parses the rows of a Costco warehouse receipt (layout recorded in spike S-1). */
 export function parseWarehouseReceipt(input: string[]): ParsedReceipt {
-  const rows = repairRows(input.flatMap(splitBarcode));
+  const rows = repairRows(input.flatMap(splitBarcode).flatMap(pairLabels));
   const items: ReceiptItem[] = [];
   const discounts: { target: string; cents: number; after: number }[] = [];
   const unparsed: string[] = [];
@@ -116,12 +116,13 @@ export function parseWarehouseReceipt(input: string[]): ParsedReceipt {
       itemsSold = Number(m[1]);
       continue;
     }
-    if ((m = QUANTITY.exec(row))) {
+    if (!ended && (m = QUANTITY.exec(row))) {
       started = true;
       pending = { quantity: Number(m[1]), unitCents: parseAmountCents(m[2])! };
       continue;
     }
-    if ((m = DISCOUNT.exec(row))) {
+    // After the totals, a discount line is one already read (a page read twice).
+    if (!ended && (m = DISCOUNT.exec(row))) {
       discounts.push({
         target: m[2],
         cents: -(parseAmountCents(m[3]) ?? 0),
@@ -222,6 +223,23 @@ function splitBarcode(row: string): string[] {
     .trim();
   return rest ? [m[1], rest] : [m[1]];
 }
+
+/**
+ * A totals block can come label column first: "SUBTOTAL TAX 98.52 5.91" becomes "SUBTOTAL 98.52"
+ * and "TAX 5.91".
+ */
+function pairLabels(row: string): string[] {
+  const words = row.split(' ');
+  let n = 0;
+  while (n < words.length && TOTAL_LABEL.test(words[n])) n++;
+  const labels = words.slice(0, n);
+  const amounts = words.slice(n);
+  if (n < 2 || amounts.length !== n || !amounts.every((a) => AMOUNT.test(a))) return [row];
+  return labels.map((label, i) => `${label} ${amounts[i]}`);
+}
+
+const TOTAL_LABEL = /^(SUBTOTAL|TAX)$/;
+const AMOUNT = /^\d{1,6}\.\d{2}$/;
 
 export function repairRows(rows: string[]): string[] {
   const out = [...rows];
