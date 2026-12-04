@@ -1,6 +1,7 @@
 import type { ReceiptBatchIn } from '../api/types';
 import { mergeScreenshots } from '../parsing/merge';
 import { assembleRows } from '../parsing/rows';
+import { rowsInOrder } from '../parsing/stream';
 import type { OcrElement, ParsedReceipt } from '../parsing/types';
 import { parseWarehouseReceipt } from '../parsing/warehouseReceipt';
 import { problems, recheck, toBatch } from './receipt';
@@ -8,8 +9,15 @@ import { problems, recheck, toBatch } from './receipt';
 // The receipt window's own title and buttons, which stay on screen while the receipt scrolls.
 const WINDOW_TEXT = /^(in-warehouse receipt|gas station receipt|print receipt|close)$/i;
 
+/** A receipt read whole in layout order: its pieces of text have no position (-1). */
+const inLayoutOrder = (pages: OcrElement[][]) =>
+  pages.length === 1 && pages[0].length > 0 && pages[0].every((e) => e.frame?.left === -1);
+
 /** The receipt's rows from the pages read in the Costco app, in order, overlaps joined. */
 export function receiptRows(pages: OcrElement[][]): string[] {
+  if (inLayoutOrder(pages)) {
+    return rowsInOrder(pages[0].map((e) => e.text).filter((t) => !WINDOW_TEXT.test(t.trim())));
+  }
   return mergeScreenshots(
     pages.map((page) =>
       assembleRows(

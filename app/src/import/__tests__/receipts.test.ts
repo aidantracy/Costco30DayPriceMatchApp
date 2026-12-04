@@ -94,4 +94,22 @@ describe('receipts read from the Costco app', () => {
     expect(r.rows).not.toContain('Close');
     expect(r.rows.join(' ')).not.toContain('In-Warehouse Receipt');
   });
+
+  it('keeps a whole reading in layout order when the scrolled one lost the bottom', () => {
+    // Pieces of text with no position (-1), in layout order: the receipt's rows split apart.
+    const pieces = SIMPLE_RECEIPT.flatMap((row) =>
+      /^(E )?\d{4,9} .+ \d+\.\d{2} Y$/.test(row) ? row.split(/ (?=\d+\.\d{2} Y$)/) : [row],
+    );
+    const whole = [
+      ['In-Warehouse Receipt', ...pieces, 'Close'].map((text) => ({
+        text,
+        frame: { left: -1, top: -1, right: -1, bottom: -1 },
+      })),
+    ];
+    const cut = appPages(SIMPLE_RECEIPT.slice(0, 12));
+    const read = readReceipts([cut, whole], '2026-10-02');
+    expect(read).toHaveLength(1);
+    expect(read[0].problems).toEqual([]);
+    expect(read[0].receipt.itemsSold).toBe(3);
+  });
 });

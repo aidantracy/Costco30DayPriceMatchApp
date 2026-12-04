@@ -345,10 +345,12 @@ class SavingsReaderService : AccessibilityService() {
     val key = page.joinToString("\n") { it.text }
     if (key == lastRecordPage || recordPages >= MAX_RECORD_PAGES) return
     lastRecordPage = key
-    // The same receipt read whole, from text Android reports out of sight too: the bottom of
-    // some receipts never showed as on screen, however far they were scrolled.
+    // The same receipt read whole, in the order its text is laid out, without positions:
+    // Android gives text outside the receipt's visible strip no position at all, so the
+    // bottom of some receipts was never read, however far it was scrolled. The app rebuilds
+    // its rows from that order (frames of -1 mark such a reading).
     if (recordId.isNotEmpty()) {
-      roots.map { hiddenReceiptBox(it, recordId) }.maxByOrNull { it.size }
+      roots.map { receiptInOrder(it, recordId) }.maxByOrNull { it.size }
         ?.let { receiptText(it) }
         ?.takeIf { it.size >= MIN_RECEIPT_LINES }
         ?.let { ReaderSession.setWholeReceipt(it) }
@@ -1185,6 +1187,46 @@ class SavingsReaderService : AccessibilityService() {
         }
       }
       return emptyList()
+    }
+
+    /**
+     * Every piece of text of the receipt with [barcode], in sight or not and with or without a
+     * position, in layout order, as lines without positions (-1).
+     */
+    private fun receiptInOrder(root: AccessibilityNodeInfo, barcode: String): List<TextLine> {
+      for (title in nodesMatching(root) { RECEIPT_TITLE.matches(it) }) {
+        var box: AccessibilityNodeInfo? = title.parent
+        var depth = 0
+        while (box != null && depth < MAX_BOX_DEPTH) {
+          val all = textInOrder(box)
+          val found = barcodeOf(all)
+          if (found == barcode) return all
+          if (found != null) break
+          box = box.parent
+          depth += 1
+        }
+      }
+      return emptyList()
+    }
+
+    /** Text under [root] in layout (depth-first) order, ignoring visibility and position. */
+    private fun textInOrder(root: AccessibilityNodeInfo): List<TextLine> {
+      val out = mutableListOf<TextLine>()
+      val stack = ArrayDeque<AccessibilityNodeInfo>()
+      stack.addLast(root)
+      var visited = 0
+      while (stack.isNotEmpty() && visited < MAX_NODES) {
+        val node = stack.removeLast()
+        visited += 1
+        for (i in node.childCount - 1 downTo 0) node.getChild(i)?.let { stack.addLast(it) }
+        val text =
+          node.text?.toString()
+            ?: if (node.childCount == 0) node.contentDescription?.toString() else null
+        val trimmed = text?.replace(Regex("\\s+"), " ")?.trim()
+        if (trimmed.isNullOrEmpty()) continue
+        out.add(TextLine(trimmed, -1, -1, -1, -1))
+      }
+      return out
     }
 
     /** Whether the receipt for [key] is in the window, in sight or not. */
