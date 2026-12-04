@@ -44,7 +44,7 @@ test('the import request uses the receipt identifier and printed prices', () => 
         purchase_date: '2026-10-01',
         warehouse_number: '999',
         receipt_id: '999-2-123-2026-10-01',
-        parser_version: 'warehouse-receipt/2',
+        parser_version: 'warehouse-receipt/3',
         items: [
           expect.objectContaining({
             line_no: 1,

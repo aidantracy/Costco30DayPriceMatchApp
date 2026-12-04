@@ -1,7 +1,7 @@
 import { parseAmountCents } from './amounts';
 import type { Check, ParsedReceipt, ReceiptId, ReceiptItem } from './types';
 
-export const PARSER_VERSION = 'warehouse-receipt/2';
+export const PARSER_VERSION = 'warehouse-receipt/3';
 
 // Item: optional one-letter code, item number, description, price, optional tax flag.
 const ITEM = /^(?:[A-Z]\s+)?(\d{3,7})\s+(.+?)\s+(\d{1,6}\.\d{2})(?:\s+[A-Z])?$/;
@@ -13,12 +13,17 @@ const SUBTOTAL = /^SUBTOTAL\s+(\d{1,6}\.\d{2})$/;
 const TAX = /^TAX\s+(\d{1,6}\.\d{2})$/;
 const TOTAL = /^(?:\*+\s*)?TOTAL\s+(\d{1,6}\.\d{2})$/;
 const INSTANT_SAVINGS = /^INSTANT SAVINGS\s+\$?(\d{1,6}\.\d{2})$/;
+// Read from the Costco app, the label and its amount can land in different rows, with the
+// date line in between: "INSTANT SAVINGS 10/01/2026 10:30", then "... $5.00".
+const INSTANT_SAVINGS_LABEL = /^INSTANT SAVINGS\b/;
+const DOLLARS = /\$(\d{1,6}\.\d{2})(?!\d)/;
 const ITEMS_SOLD = /^(?:TOTAL NUMBER OF ITEMS SOLD\s*=|Items Sold:?)\s*(\d{1,4})$/i;
 // The receipt identifier appears in three places; any one is enough (spike S-1).
 const FOOTER = /Whse:\s*(\d{1,4})\s+Trm:\s*(\d{1,3})\s+Trn:\s*(\d{1,4})/i;
 const DATE_WITH_IDS =
   /(\d{2})\/(\d{2})\/(\d{4})\s+\d{1,2}:\d{2}\s+(\d{1,4})\s+(\d{1,3})\s+(\d{1,4})(?:\s+\d{1,4})?$/;
 const BARCODE = /^21(\d{4})(\d{3})(\d{4})(\d{2})(\d{2})(\d{2})\d{4}$/;
+const BARCODE_IN_ROW = /(?<![\d.])(21\d{21})(?![\d.])/;
 const DATE = /(\d{2})\/(\d{2})\/(\d{4})\s+\d{1,2}:\d{2}/;
 // Payment details are recognized only so they can be dropped (NFR-03).
 const PAYMENT =
@@ -35,7 +40,7 @@ const TOTALS_WORD = /SUBTOTAL|TOTAL|TAX|SAVINGS|ITEMS/i;
 
 /** Parses the rows of a Costco warehouse receipt (layout recorded in spike S-1). */
 export function parseWarehouseReceipt(input: string[]): ParsedReceipt {
-  const rows = repairRows(input);
+  const rows = repairRows(input.flatMap(splitBarcode).flatMap(pairLabels));
   const items: ReceiptItem[] = [];
   const discounts: { target: string; cents: number; after: number }[] = [];
   const unparsed: string[] = [];
@@ -48,6 +53,8 @@ export function parseWarehouseReceipt(input: string[]): ParsedReceipt {
   let idDate: string | null = null;
   let date: string | null = null;
   let pending: { quantity: number; unitCents: number } | null = null;
+  // The INSTANT SAVINGS label was seen without its amount: the next row has it.
+  let savingsLabel = false;
   // Only rows between the first receipt line and the subtotal can be missed items; text
   // above (the phone's status bar, the app's header, the store address) is ignored.
   let started = false;
@@ -56,6 +63,10 @@ export function parseWarehouseReceipt(input: string[]): ParsedReceipt {
 
   for (const row of rows) {
     let m: RegExpExecArray | null;
+    if (savingsLabel) {
+      savingsLabel = false;
+      if ((m = DOLLARS.exec(row))) savings ??= parseAmountCents(m[1]);
+    }
     const wasItem = previousWasItem;
     previousWasItem = false;
     if (PAYMENT.test(row)) continue;
@@ -96,16 +107,22 @@ export function parseWarehouseReceipt(input: string[]): ParsedReceipt {
       savings = parseAmountCents(m[1]);
       continue;
     }
+    if (INSTANT_SAVINGS_LABEL.test(row)) {
+      if ((m = DOLLARS.exec(row))) savings ??= parseAmountCents(m[1]);
+      else savingsLabel = true;
+      continue;
+    }
     if ((m = ITEMS_SOLD.exec(row))) {
       itemsSold = Number(m[1]);
       continue;
     }
-    if ((m = QUANTITY.exec(row))) {
+    if (!ended && (m = QUANTITY.exec(row))) {
       started = true;
       pending = { quantity: Number(m[1]), unitCents: parseAmountCents(m[2])! };
       continue;
     }
-    if ((m = DISCOUNT.exec(row))) {
+    // After the totals, a discount line is one already read (a page read twice).
+    if (!ended && (m = DISCOUNT.exec(row))) {
       discounts.push({
         target: m[2],
         cents: -(parseAmountCents(m[3]) ?? 0),
@@ -194,6 +211,36 @@ function ids(warehouse: string, terminal: string, transaction: string) {
  * printed between the two lines of a wrapped description, or a price printed above its
  * tax flag.
  */
+/**
+ * The barcode number on its own row. Read from the Costco app, it can share a row with the
+ * first item: "E 2109... 1111111 ITEM 4.99 Y" becomes the barcode, then "E 1111111 ITEM 4.99 Y".
+ */
+function splitBarcode(row: string): string[] {
+  const m = BARCODE_IN_ROW.exec(row);
+  if (!m || m[1] === row.trim()) return [row];
+  const rest = `${row.slice(0, m.index)} ${row.slice(m.index + m[0].length)}`
+    .replace(/\s+/g, ' ')
+    .trim();
+  return rest ? [m[1], rest] : [m[1]];
+}
+
+/**
+ * A totals block can come label column first: "SUBTOTAL TAX 98.52 5.91" becomes "SUBTOTAL 98.52"
+ * and "TAX 5.91".
+ */
+function pairLabels(row: string): string[] {
+  const words = row.split(' ');
+  let n = 0;
+  while (n < words.length && TOTAL_LABEL.test(words[n])) n++;
+  const labels = words.slice(0, n);
+  const amounts = words.slice(n);
+  if (n < 2 || amounts.length !== n || !amounts.every((a) => AMOUNT.test(a))) return [row];
+  return labels.map((label, i) => `${label} ${amounts[i]}`);
+}
+
+const TOTAL_LABEL = /^(SUBTOTAL|TAX)$/;
+const AMOUNT = /^\d{1,6}\.\d{2}$/;
+
 export function repairRows(rows: string[]): string[] {
   const out = [...rows];
   for (let i = 0; i < out.length; i++) {

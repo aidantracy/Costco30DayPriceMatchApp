@@ -21,9 +21,17 @@ import { refreshDropAlerts } from '../prices/dropAlerts';
 import { canRead, savingsReader, type ReaderStatus } from '../prices/savingsReader';
 import { scheduleSavingsReminder } from '../prices/savingsReminder';
 import { Button, Card, ErrorText, Message } from '../ui/components';
+import { ReaderSetup } from './ReaderSetup';
 import { colors, space } from '../ui/theme';
 
 type Props = NativeStackScreenProps<DropsStackParams, 'ReadSavings'>;
+
+/** The reader's status when it's about Warehouse Savings, not a receipts reading. */
+function savingsStatus(): ReaderStatus | null {
+  if (!canRead()) return null;
+  const s = savingsReader.status();
+  return s.mode === 'savings' ? s : null;
+}
 
 const POLL_MS = 1000;
 
@@ -37,9 +45,7 @@ const STEP_TEXT: Record<string, string> = {
 export function ReadSavingsScreen({ navigation, route }: Props) {
   const { api } = useAuth();
   const [enabled, setEnabled] = useState(() => canRead() && savingsReader.isServiceEnabled());
-  const [status, setStatus] = useState<ReaderStatus | null>(() =>
-    canRead() ? savingsReader.status() : null,
-  );
+  const [status, setStatus] = useState<ReaderStatus | null>(() => savingsStatus());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(0);
@@ -47,7 +53,7 @@ export function ReadSavingsScreen({ navigation, route }: Props) {
   const refresh = useCallback(() => {
     if (!canRead()) return;
     setEnabled(savingsReader.isServiceEnabled());
-    setStatus(savingsReader.status());
+    setStatus(savingsStatus());
   }, []);
 
   // Coming back from Settings or the Costco app.
@@ -144,30 +150,7 @@ export function ReadSavingsScreen({ navigation, route }: Props) {
     );
   }
 
-  if (!enabled) {
-    return (
-      <ScrollView style={styles.flex} contentContainerStyle={styles.container}>
-        <Card>
-          <Text style={styles.title}>Let the app read Warehouse Savings</Text>
-          <Text style={styles.body}>
-            The app opens the Costco app, scrolls through Warehouse Savings and reads the item
-            numbers, prices and dates for you. Android needs your permission once.
-          </Text>
-          <Text style={styles.body}>1. Tap Open settings.</Text>
-          <Text style={styles.body}>
-            2. Under Downloaded apps (or Installed apps), tap &quot;Price Match Tracker: read
-            Warehouse Savings&quot; and turn it on.
-          </Text>
-          <Text style={styles.body}>3. Come back here.</Text>
-          <Text style={styles.note}>
-            It only works inside the Costco app and only right after you tap Read. Nothing else on
-            your phone is read, and only the prices are saved to your account.
-          </Text>
-        </Card>
-        <Button title="Open settings" onPress={() => savingsReader.openSettings()} />
-      </ScrollView>
-    );
-  }
+  if (!enabled) return <ReaderSetup what="Warehouse Savings" />;
 
   if (running) {
     return (

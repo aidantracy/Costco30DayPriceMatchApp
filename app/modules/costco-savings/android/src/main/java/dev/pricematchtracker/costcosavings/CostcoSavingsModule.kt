@@ -10,7 +10,8 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
 /**
- * Starts a reading of the Costco app's Warehouse Savings list and reports its progress.
+ * Starts a reading of the Costco app (Warehouse Savings or recent receipts) and reports its
+ * progress.
  * The reading itself is done by [SavingsReaderService].
  */
 class CostcoSavingsModule : Module() {
@@ -30,13 +31,21 @@ class CostcoSavingsModule : Module() {
     }
 
     // Opens the Costco app; the service takes it from there. False if Costco isn't installed.
-    Function("start") {
+    // mode: "savings" reads Warehouse Savings, "receipts" reads recent warehouse receipts,
+    // "record" records the receipts the owner opens and scrolls through.
+    Function("start") { mode: String ->
       val ctx = context()
       val launch = ctx.packageManager.getLaunchIntentForPackage(COSTCO_PACKAGE)
       if (launch == null) {
         false
       } else {
-        ReaderSession.begin(System.currentTimeMillis())
+        ReaderSession.begin(
+          System.currentTimeMillis(),
+          when (mode) {
+            MODE_RECEIPTS, MODE_RECORD -> mode
+            else -> MODE_SAVINGS
+          },
+        )
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         ctx.startActivity(launch)
         true
@@ -46,6 +55,12 @@ class CostcoSavingsModule : Module() {
     Function("status") { ReaderSession.snapshot() }
 
     Function("cancel") { ReaderSession.cancel() }
+
+    // Ends a recording and keeps what was recorded.
+    Function("stop") {
+      ReaderSession.endReceipt()
+      ReaderSession.finish()
+    }
 
     Function("clear") { ReaderSession.reset() }
   }

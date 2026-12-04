@@ -16,6 +16,7 @@ import { AddPurchaseScreen } from './src/screens/AddPurchaseScreen';
 import { ChooseWarehouseScreen } from './src/screens/ChooseWarehouseScreen';
 import { ClaimCardScreen } from './src/screens/ClaimCardScreen';
 import { ImportReceiptScreen } from './src/screens/ImportReceiptScreen';
+import { ReadReceiptsScreen } from './src/screens/ReadReceiptsScreen';
 import { ReadSavingsScreen } from './src/screens/ReadSavingsScreen';
 import { PriceDropsScreen } from './src/screens/PriceDropsScreen';
 import { PurchasesScreen } from './src/screens/PurchasesScreen';
@@ -83,6 +84,11 @@ function PurchasesTab() {
         name="ImportReceipt"
         component={ImportReceiptScreen}
         options={{ title: 'Import a receipt' }}
+      />
+      <PurchasesStack.Screen
+        name="ReadReceipts"
+        component={ReadReceiptsScreen}
+        options={{ title: 'Read receipts' }}
       />
     </PurchasesStack.Navigator>
   );

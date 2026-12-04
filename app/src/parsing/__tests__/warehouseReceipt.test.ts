@@ -34,6 +34,47 @@ describe('parseWarehouseReceipt', () => {
     });
   });
 
+  it('finds instant savings whose amount landed in the next row', () => {
+    // As read from the Costco app: the date line splits the label from its amount.
+    const split = SIMPLE_RECEIPT.flatMap((r) =>
+      r === 'INSTANT SAVINGS $5.00'
+        ? ['INSTANT SAVINGS 10/01/202610:30', '999 2 123 45 $5.00']
+        : [r],
+    );
+    const read = parseWarehouseReceipt(split);
+    expect(read.instantSavingsCents).toBe(500);
+    expect(read.balanced).toBe(true);
+  });
+
+  it('reads the barcode and the first item when they share a row', () => {
+    const joined = SIMPLE_RECEIPT.flatMap((r, i, all) =>
+      r === '21099900201232610011030'
+        ? []
+        : i > 0 && all[i - 1] === '21099900201232610011030'
+          ? [`E 21099900201232610011030 ${r.replace(/^E /, '')}`]
+          : [r],
+    );
+    const read = parseWarehouseReceipt(joined);
+    expect(read.items.map((i) => i.itemNumber)).toEqual(['1111111', '2222222', '4444444']);
+    expect(read.balanced).toBe(true);
+  });
+
+  it('pairs SUBTOTAL and TAX read before their amounts', () => {
+    const rows = SIMPLE_RECEIPT.flatMap((r) =>
+      r === 'SUBTOTAL 34.47' ? ['SUBTOTAL TAX 34.47 2.07'] : r === 'TAX 2.07' ? [] : [r],
+    );
+    const read = parseWarehouseReceipt(rows);
+    expect(read).toMatchObject({ subtotalCents: 3447, taxCents: 207 });
+    expect(read.balanced).toBe(true);
+  });
+
+  it('reads a receipt once when its pages were read twice', () => {
+    const read = parseWarehouseReceipt([...SIMPLE_RECEIPT.slice(0, 12), ...SIMPLE_RECEIPT]);
+    expect(read.items).toHaveLength(3);
+    expect(read.items[1].discountCents).toBe(500);
+    expect(read.balanced).toBe(true);
+  });
+
   it('balances when every check passes', () => {
     expect(parsed.checks.every((c) => c.passed)).toBe(true);
     expect(parsed.balanced).toBe(true);

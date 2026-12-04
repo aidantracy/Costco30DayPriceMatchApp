@@ -7,7 +7,7 @@ import { parseWarehouseReceipt } from '../parsing/warehouseReceipt';
 
 /** Turns the recognized text of one or more screenshots (in scroll order) into a receipt. */
 export function readScreenshots(shots: OcrElement[][]): ParsedReceipt {
-  return parseWarehouseReceipt(mergeScreenshots(shots.map(assembleRows)));
+  return parseWarehouseReceipt(mergeScreenshots(shots.map((shot) => assembleRows(shot))));
 }
 
 /** Recomputes the three parse checks after the owner corrects or removes lines. */
@@ -72,11 +72,12 @@ export function toBatch(
   receipt: ParsedReceipt,
   items: ReceiptItem[],
   today: string,
+  source: ReceiptBatchIn['source'] = 'screenshot',
 ): ReceiptBatchIn | null {
   const id = receipt.receiptId;
   if (!id || id.date > today || items.length === 0) return null;
   return {
-    source: 'screenshot',
+    source,
     receipts: [
       {
         channel: 'warehouse',
