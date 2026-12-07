@@ -16,7 +16,7 @@ import android.view.WindowManager
 import android.widget.TextView
 
 /**
- * What the owner sees while receipts are being recorded: a red border around the screen and a
+ * What the owner sees while receipts are being recorded: a lime green border around the screen and a
  * small "Done" button they can drag out of the way. Both are accessibility overlay windows of
  * the service (no extra permission); the border lets touches through, only the button takes
  * them. The overlays belong to this app, so the recording never reads them as Costco text.
@@ -80,14 +80,14 @@ internal class RecordOverlay(
     val view =
       TextView(service).apply {
         text = label
-        setTextColor(Color.WHITE)
+        setTextColor(Color.BLACK)
         textSize = 16f
         setTypeface(typeface, android.graphics.Typeface.BOLD)
         gravity = Gravity.CENTER
         setPadding(dp(22), dp(12), dp(22), dp(12))
         background =
           GradientDrawable().apply {
-            setColor(RED)
+            setColor(LIME)
             cornerRadius = dp(28).toFloat()
           }
         elevation = dp(6).toFloat()
@@ -153,7 +153,7 @@ internal class RecordOverlay(
       Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = stroke
-        color = RED
+        color = LIME
       }
 
     override fun onDraw(canvas: Canvas) {
@@ -163,7 +163,7 @@ internal class RecordOverlay(
   }
 
   companion object {
-    private val RED = Color.parseColor("#E53935")
+    private val LIME = Color.parseColor("#32CD32")
     private const val BORDER_DP = 5
     private const val CORNER_DP = 20
     // The button starts at this fraction of the screen's height, on the right edge.
