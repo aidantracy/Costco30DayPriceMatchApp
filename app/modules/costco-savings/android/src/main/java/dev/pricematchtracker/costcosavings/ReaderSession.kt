@@ -4,6 +4,11 @@ internal const val COSTCO_PACKAGE = "com.costco.app.android"
 internal const val MODE_SAVINGS = "savings"
 internal const val MODE_RECEIPTS = "receipts"
 internal const val MODE_RECORD = "record"
+// Online orders: the owner opens and scrolls them; whole screens of text are kept (ADR 0011).
+internal const val MODE_ORDERS = "orders"
+
+/** Modes where the owner drives the Costco app and the service only keeps what is on screen. */
+internal fun isRecordMode(mode: String) = mode == MODE_RECORD || mode == MODE_ORDERS
 
 /** One piece of text on the Costco app's screen and where it is, in screen pixels. */
 internal data class TextLine(
@@ -96,7 +101,7 @@ internal object ReaderSession {
   }
 
   fun isActive(now: Long): Boolean {
-    val recording = mode == MODE_RECORD
+    val recording = isRecordMode(mode)
     val idle = if (recording) RECORD_IDLE_TIMEOUT_MS else IDLE_TIMEOUT_MS
     val max = if (recording) RECORD_MAX_MS else MAX_MS
     return state == State.RUNNING && now - progressAt < idle && now - startedAt < max

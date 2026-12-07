@@ -32,7 +32,8 @@ class CostcoSavingsModule : Module() {
 
     // Opens the Costco app; the service takes it from there. False if Costco isn't installed.
     // mode: "savings" reads Warehouse Savings, "receipts" reads recent warehouse receipts,
-    // "record" records the receipts the owner opens and scrolls through.
+    // "record" records the receipts the owner opens and scrolls through, "orders" does the
+    // same for online orders (whole screens of text).
     Function("start") { mode: String ->
       val ctx = context()
       val launch = ctx.packageManager.getLaunchIntentForPackage(COSTCO_PACKAGE)
@@ -42,7 +43,7 @@ class CostcoSavingsModule : Module() {
         ReaderSession.begin(
           System.currentTimeMillis(),
           when (mode) {
-            MODE_RECEIPTS, MODE_RECORD -> mode
+            MODE_RECEIPTS, MODE_RECORD, MODE_ORDERS -> mode
             else -> MODE_SAVINGS
           },
         )

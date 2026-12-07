@@ -76,7 +76,7 @@ class SavingsReaderService : AccessibilityService() {
 
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
     lastEventAt = System.currentTimeMillis()
-    if (ReaderSession.state == ReaderSession.State.RUNNING && ReaderSession.mode == MODE_RECORD) {
+    if (ReaderSession.state == ReaderSession.State.RUNNING && isRecordMode(ReaderSession.mode)) {
       if (runId != ReaderSession.runId) startRun()
       scheduleRecord()
       return
@@ -290,7 +290,7 @@ class SavingsReaderService : AccessibilityService() {
    */
   private fun record() {
     val now = System.currentTimeMillis()
-    if (ReaderSession.state != ReaderSession.State.RUNNING || ReaderSession.mode != MODE_RECORD) return
+    if (ReaderSession.state != ReaderSession.State.RUNNING || !isRecordMode(ReaderSession.mode)) return
     if (!ReaderSession.isActive(now)) {
       endRecorded()
       ReaderSession.finish()
@@ -300,9 +300,14 @@ class SavingsReaderService : AccessibilityService() {
     if (!hinted) {
       hinted = true
       ReaderSession.log("Recording: open each receipt and scroll to its bottom")
+      val orders = ReaderSession.mode == MODE_ORDERS
       Toast.makeText(
         this,
-        "Recording: open a receipt and scroll slowly to its bottom, then the next one. Tap Done when you're finished.",
+        if (orders) {
+          "Recording: open Account → Orders & Purchases → Online, open each order and scroll to its bottom. Tap Done when you're finished."
+        } else {
+          "Recording: open a receipt and scroll slowly to its bottom, then the next one. Tap Done when you're finished."
+        },
         Toast.LENGTH_LONG,
       ).show()
       showRecordOverlay()
@@ -311,6 +316,10 @@ class SavingsReaderService : AccessibilityService() {
       windows.mapNotNull { it.root }.filter { it.packageName?.toString() == COSTCO_PACKAGE }
         .ifEmpty { listOfNotNull(rootInActiveWindow).filter { it.packageName?.toString() == COSTCO_PACKAGE } }
     if (roots.isEmpty()) return
+    if (ReaderSession.mode == MODE_ORDERS) {
+      recordOrders(roots)
+      return
+    }
     // Without the receipt list's cards behind the receipt: their "Total $12.34" and warehouse
     // names mixed into receipts and threw off how screens were joined.
     val views = roots.map { r ->
@@ -370,6 +379,22 @@ class SavingsReaderService : AccessibilityService() {
     ReaderSession.progress(now)
   }
 
+  /**
+   * Online orders: keeps the text on each new screen as it is, in screen order, for the app to
+   * show and for working out the orders' layout (ADR 0011). Nothing is filtered or parsed here.
+   */
+  private fun recordOrders(roots: List<AccessibilityNodeInfo>) {
+    val page = roots.flatMap { collect(it) }.filter { it.text.isNotBlank() }
+    if (page.size < MIN_ORDER_LINES) return
+    val key = page.joinToString("\n") { it.text }
+    if (key == lastRecordPage || recordPages >= MAX_RECORD_PAGES) return
+    lastRecordPage = key
+    ReaderSession.addPage(page)
+    recordPages += 1
+    ReaderSession.step = "recording"
+    ReaderSession.progress(System.currentTimeMillis())
+  }
+
   /** Ends the receipt being recorded, if any. */
   private fun endRecorded() {
     if (!ReaderSession.inReceipt()) return
@@ -382,9 +407,14 @@ class SavingsReaderService : AccessibilityService() {
   // The red border and Done button: shown while recording and the Costco app is on screen.
 
   private fun recordingNow() =
-    ReaderSession.state == ReaderSession.State.RUNNING && ReaderSession.mode == MODE_RECORD
+    ReaderSession.state == ReaderSession.State.RUNNING && isRecordMode(ReaderSession.mode)
 
-  private fun recordedCount() = ReaderSession.receiptCount() + if (ReaderSession.inReceipt()) 1 else 0
+  private fun recordedCount() =
+    if (ReaderSession.mode == MODE_ORDERS) {
+      ReaderSession.pageCount()
+    } else {
+      ReaderSession.receiptCount() + if (ReaderSession.inReceipt()) 1 else 0
+    }
 
   private fun showRecordOverlay() {
     val shown = overlay ?: RecordOverlay(this) { doneRecording() }.also { overlay = it }
@@ -1012,6 +1042,8 @@ class SavingsReaderService : AccessibilityService() {
     private const val RECORD_DELAY_MS = 250L
     private const val MAX_RECORD_PAGES = 400
     private const val OVERLAY_CHECK_MS = 500L
+    // An order screen with fewer text lines than this is a transition, not worth keeping.
+    private const val MIN_ORDER_LINES = 3
     private const val MAX_NODES = 3_000
 
     private const val MAX_RECEIPT_PAGES = 30

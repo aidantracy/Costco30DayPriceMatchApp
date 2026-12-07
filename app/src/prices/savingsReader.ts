@@ -5,10 +5,11 @@ import type { OcrElement } from '../parsing/types';
 export type ReaderState = 'idle' | 'running' | 'done' | 'failed' | 'cancelled';
 
 /**
- * What a reading is for: Warehouse Savings, recent warehouse receipts opened by the app, or
- * receipts recorded while the owner opens and scrolls through them.
+ * What a reading is for: Warehouse Savings, recent warehouse receipts opened by the app,
+ * receipts recorded while the owner opens and scrolls through them, or the text of online
+ * orders recorded the same way (ADR 0011).
  */
-export type ReaderMode = 'savings' | 'receipts' | 'record';
+export type ReaderMode = 'savings' | 'receipts' | 'record' | 'orders';
 
 export interface ReaderStatus {
   state: ReaderState;

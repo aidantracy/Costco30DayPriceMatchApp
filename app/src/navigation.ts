@@ -5,6 +5,7 @@ export type PurchasesStackParams = {
   AddPurchase: undefined;
   ImportReceipt: undefined;
   ReadReceipts: undefined;
+  ReadOrders: undefined;
 };
 
 export type DropsStackParams = {

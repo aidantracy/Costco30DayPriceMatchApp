@@ -69,6 +69,11 @@ export function PurchasesScreen({ navigation }: Props) {
               onPress={() => navigation.navigate('ReadReceipts')}
             />
             <Button
+              title="Record online orders (test)"
+              variant="secondary"
+              onPress={() => navigation.navigate('ReadOrders')}
+            />
+            <Button
               title="Import receipt screenshots"
               variant="secondary"
               onPress={() => navigation.navigate('ImportReceipt')}

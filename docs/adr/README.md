@@ -14,3 +14,4 @@ Each record captures one significant design decision: the context, the decision,
 | [0008](0008-read-warehouse-savings-with-accessibility.md) | Read Warehouse Savings from the Costco app with an accessibility service | Accepted |
 | [0009](0009-price-drop-alerts-as-local-notifications.md) | Price-drop alerts as local notifications on the phone | Accepted |
 | [0010](0010-read-receipts-from-the-costco-app.md) | Read warehouse receipts from the Costco app | Accepted |
+| [0011](0011-record-online-orders.md) | Record online orders from the Costco app | Accepted |

@@ -16,6 +16,7 @@ import { AddPurchaseScreen } from './src/screens/AddPurchaseScreen';
 import { ChooseWarehouseScreen } from './src/screens/ChooseWarehouseScreen';
 import { ClaimCardScreen } from './src/screens/ClaimCardScreen';
 import { ImportReceiptScreen } from './src/screens/ImportReceiptScreen';
+import { ReadOrdersScreen } from './src/screens/ReadOrdersScreen';
 import { ReadReceiptsScreen } from './src/screens/ReadReceiptsScreen';
 import { ReadSavingsScreen } from './src/screens/ReadSavingsScreen';
 import { PriceDropsScreen } from './src/screens/PriceDropsScreen';
@@ -89,6 +90,11 @@ function PurchasesTab() {
         name="ReadReceipts"
         component={ReadReceiptsScreen}
         options={{ title: 'Read receipts' }}
+      />
+      <PurchasesStack.Screen
+        name="ReadOrders"
+        component={ReadOrdersScreen}
+        options={{ title: 'Online orders' }}
       />
     </PurchasesStack.Navigator>
   );
