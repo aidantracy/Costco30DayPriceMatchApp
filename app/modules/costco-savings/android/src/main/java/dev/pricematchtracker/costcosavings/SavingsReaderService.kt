@@ -53,6 +53,9 @@ class SavingsReaderService : AccessibilityService() {
   private var recordPages = 0
   private var lastRecordPage = ""
   private var hiddenCloseTried = false
+  // The border and Done button shown while recording, and the check that keeps them right.
+  private var overlay: RecordOverlay? = null
+  private val overlayCheck = Runnable { checkOverlay() }
   private var listStale = 0
   private var listPagesTurned = 0
   // The receipt being opened: its card, when it was tapped and how many tries so far.
@@ -82,6 +85,11 @@ class SavingsReaderService : AccessibilityService() {
     if (runId != ReaderSession.runId) startRun()
     ticking = true
     handler.postDelayed({ tick() }, FIRST_TICK_MS)
+  }
+
+  override fun onUnbind(intent: Intent?): Boolean {
+    hideRecordOverlay()
+    return super.onUnbind(intent)
   }
 
   override fun onInterrupt() {
@@ -294,9 +302,10 @@ class SavingsReaderService : AccessibilityService() {
       ReaderSession.log("Recording: open each receipt and scroll to its bottom")
       Toast.makeText(
         this,
-        "Recording: open a receipt and scroll slowly to its bottom, then the next one. Come back to Price Match Tracker when you're done.",
+        "Recording: open a receipt and scroll slowly to its bottom, then the next one. Tap Done when you're finished.",
         Toast.LENGTH_LONG,
       ).show()
+      showRecordOverlay()
     }
     val roots =
       windows.mapNotNull { it.root }.filter { it.packageName?.toString() == COSTCO_PACKAGE }
@@ -368,6 +377,58 @@ class SavingsReaderService : AccessibilityService() {
     ReaderSession.endReceipt()
     recordId = ""
     lastRecordPage = ""
+  }
+
+  // The red border and Done button: shown while recording and the Costco app is on screen.
+
+  private fun recordingNow() =
+    ReaderSession.state == ReaderSession.State.RUNNING && ReaderSession.mode == MODE_RECORD
+
+  private fun recordedCount() = ReaderSession.receiptCount() + if (ReaderSession.inReceipt()) 1 else 0
+
+  private fun showRecordOverlay() {
+    val shown = overlay ?: RecordOverlay(this) { doneRecording() }.also { overlay = it }
+    shown.show(recordedCount())
+    handler.removeCallbacks(overlayCheck)
+    handler.postDelayed(overlayCheck, OVERLAY_CHECK_MS)
+  }
+
+  private fun hideRecordOverlay() {
+    handler.removeCallbacks(overlayCheck)
+    overlay?.hide()
+  }
+
+  private fun checkOverlay() {
+    try {
+      if (!recordingNow()) {
+        hideRecordOverlay()
+        return
+      }
+      if (!ReaderSession.isActive(System.currentTimeMillis())) {
+        // Nothing recorded for a long while: end it as record() does.
+        endRecorded()
+        ReaderSession.finish()
+        stop()
+        return
+      }
+      val costcoShowing = windows.any { it.root?.packageName?.toString() == COSTCO_PACKAGE }
+      if (costcoShowing) overlay?.show(recordedCount()) else overlay?.hide()
+    } catch (e: Exception) {
+      ReaderSession.log("Overlay check skipped: ${e.javaClass.simpleName}: ${e.message}")
+    }
+    if (recordingNow()) handler.postDelayed(overlayCheck, OVERLAY_CHECK_MS)
+  }
+
+  /** The owner tapped Done: keeps what was recorded and returns to Price Match Tracker. */
+  private fun doneRecording() {
+    if (!recordingNow()) {
+      hideRecordOverlay()
+      return
+    }
+    ReaderSession.log("Done tapped")
+    endRecorded()
+    ReaderSession.finish()
+    stop()
   }
 
   // ---------- receipts ----------
@@ -911,6 +972,7 @@ class SavingsReaderService : AccessibilityService() {
   private fun stop() {
     ticking = false
     handler.removeCallbacksAndMessages(null)
+    overlay?.hide()
     val intent = packageManager.getLaunchIntentForPackage(packageName) ?: return
     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
     startActivity(intent)
@@ -949,6 +1011,7 @@ class SavingsReaderService : AccessibilityService() {
     // Recording: wait this long after a change before capturing; most screens per receipt.
     private const val RECORD_DELAY_MS = 250L
     private const val MAX_RECORD_PAGES = 400
+    private const val OVERLAY_CHECK_MS = 500L
     private const val MAX_NODES = 3_000
 
     private const val MAX_RECEIPT_PAGES = 30

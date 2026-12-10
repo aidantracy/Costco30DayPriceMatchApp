@@ -139,7 +139,7 @@ export function ReadReceiptsScreen({ navigation }: Props) {
     return (
       <Message
         title="Recording…"
-        body={`${count ? `${count} receipt${count === 1 ? '' : 's'} recorded so far. ` : ''}In the Costco app, open Account → Orders & Purchases → Warehouse, open each receipt and scroll slowly to its bottom. Come back here when you're done.`}
+        body={`${count ? `${count} receipt${count === 1 ? '' : 's'} recorded so far. ` : ''}In the Costco app, open Account → Orders & Purchases → Warehouse, open each receipt and scroll slowly to its bottom. Tap the green Done button on the Costco screen when you're finished.`}
         action={
           <Button
             title="Done"
@@ -203,7 +203,8 @@ export function ReadReceiptsScreen({ navigation }: Props) {
         <Text style={styles.body}>
           Tap Record: the Costco app opens. Go to Account → Orders &amp; Purchases → Warehouse, open
           each receipt from the last 30 days and scroll slowly to its bottom, then close it and open
-          the next. Come back here when you&apos;re done to check them before they&apos;re saved.
+          the next. A green border shows while it records. Tap the Done button when you&apos;re
+          finished to check the receipts before they&apos;re saved.
         </Text>
         <Text style={styles.note}>
           Receipts you already saved are skipped, and gas station receipts are left out (nothing to
